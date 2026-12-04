@@ -42,10 +42,10 @@ import java.util.Locale
 // BLE Lab: capability report + TX/RX timing test for advertising-based voice transport.
 // Run TX on one phone and RX on another. One transmitter at a time (no sender ID by design).
 
-private const val MFR_ID = 0xFFFF
-private const val CHANNEL: Byte = 1
+internal const val MFR_ID = 0xFFFF
+internal const val CHANNEL: Byte = 1
 
-private fun advErr(code: Int) = when (code) {
+internal fun advErr(code: Int) = when (code) {
     1 -> "DATA_TOO_LARGE"
     2 -> "TOO_MANY_ADVERTISERS"
     3 -> "ALREADY_STARTED"
@@ -54,20 +54,22 @@ private fun advErr(code: Int) = when (code) {
     else -> "code $code"
 }
 
-private fun f1(v: Double) = String.format(Locale.US, "%.1f", v)
+internal fun f1(v: Double) = String.format(Locale.US, "%.1f", v)
 
 // ---------------------------------------------------------------- transmitters
 
-private interface Tx {
+internal interface Tx {
     fun start(d: AdvertiseData)
     fun update(d: AdvertiseData)
     fun stop()
     fun summary(): String
+    fun okCount(): Int
+    fun failCount(): Int
 }
 
 /** AdvertisingSet transmitter (API 26+). legacy=false -> BLE 5 extended, legacy=true -> 31-byte legacy PDU. */
 @SuppressLint("NewApi", "MissingPermission")
-private class SetTx(
+internal class SetTx(
     private val adv: BluetoothLeAdvertiser,
     private val legacy: Boolean,
     private val coded: Boolean,
@@ -121,11 +123,15 @@ private class SetTx(
     }
 
     override fun summary() = "controller confirmed updates ok=$ok fail=$fail"
+
+    override fun okCount() = ok
+
+    override fun failCount() = fail
 }
 
 /** Works on any API: stop+start advertising on every tick (only option below API 26). */
 @SuppressLint("MissingPermission")
-private class RestartTx(
+internal class RestartTx(
     private val adv: BluetoothLeAdvertiser,
     private val say: (String) -> Unit
 ) : Tx {
@@ -171,6 +177,10 @@ private class RestartTx(
         adv.stopAdvertising(cb)
     }
 
+    override fun okCount() = ok
+
+    override fun failCount() = fail
+
     override fun summary(): String {
         val avg = if (ok > 0) sumMs / ok else 0.0
         return "restarts ok=$ok fail=$fail, start latency avg=${f1(avg)} ms max=${f1(maxMs)} ms"
@@ -196,8 +206,14 @@ class MainActivity : Activity() {
     private lateinit var hwFilterBox: CheckBox
     private lateinit var rxButton: Button
     private lateinit var codedBox: CheckBox
+    private lateinit var noteEdit: EditText
+    private lateinit var bigView: TextView
 
     private val logLines = ArrayDeque<String>()
+
+    private val big by lazy {
+        BigTest(adapter, handler, this::say, { noteEdit.text.toString() }, { hwFilterBox.isChecked })
+    }
 
     // TX state
     private var tx: Tx? = null
@@ -219,6 +235,7 @@ class MainActivity : Activity() {
     private var rxDup = 0
     private var rxMissed = 0
     private var lastSeq = -1
+    private var firstNs = 0L
     private var lastNs = 0L
     private var ivMin = Double.MAX_VALUE
     private var ivMax = 0.0
@@ -314,10 +331,23 @@ class MainActivity : Activity() {
         codedBox = CheckBox(this).apply {
             text = "TX: Coded PHY (extended set only, long range)"
         }
+        noteEdit = EditText(this).apply {
+            hint = "note for report (e.g. 1 m, in pocket)"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        bigView = mono().apply { textSize = 11f }
         rxButton = button("RX start") { toggleRx() }
 
         root.addView(capsView)
         root.addView(row(button("Refresh caps") { refreshCaps() }, button("Copy report") { copyReport() }))
+        root.addView(TextView(this).apply { text = "\n-- BIG TEST (automatic, uses two phones) --" })
+        root.addView(noteEdit)
+        root.addView(row(button("Big Test - Send") { startBigSend() }, button("Big Test - Receive") { startBigReceive() }))
+        root.addView(row(button("Stop Big Test") { big.stop() }, button("Copy big report") { copyBigReport() }))
+        root.addView(bigView)
         root.addView(TextView(this).apply { text = "\n-- TRANSMIT --" })
         root.addView(row(intervalEdit, sizeEdit))
         root.addView(codedBox)
@@ -339,6 +369,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        big.stop()
         stopTx()
         if (scanning) stopRx()
         handler.removeCallbacksAndMessages(null)
@@ -422,6 +453,7 @@ class MainActivity : Activity() {
     /** mode: 0 = extended set, 1 = legacy set, 2 = legacy stop/start */
     private fun startTx(mode: Int) {
         if (!ready()) return
+        big.stop()
         stopTx()
         val advr = adapter.bluetoothLeAdvertiser
         if (advr == null) {
@@ -491,6 +523,7 @@ class MainActivity : Activity() {
 
     private fun startRx() {
         if (!ready()) return
+        big.stop()
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
             say("no scanner available")
@@ -553,6 +586,7 @@ class MainActivity : Activity() {
         val s = d[1].toInt() and 0xFF
         if (lastSeq < 0) {
             lastSeq = s
+            firstNs = r.timestampNanos
             lastNs = r.timestampNanos
             rxUnique = 1
             return
@@ -583,14 +617,16 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ status
 
     private fun refreshStats() {
+        bigView.text = big.statusText() + if (big.hasReport()) "\n\n" + big.reportText() else ""
         txView.text = when {
             tx != null -> "TX [$txName] ticks=$ticks seq=$seq max tick lateness=${lateMax} ms\n${tx?.summary()}"
             lastTx != null -> "TX idle. Last run $lastTxInfo\n${lastTx?.summary()}"
             else -> "TX idle"
         }
 
-        val endMs = if (scanning) SystemClock.elapsedRealtime() else rxStopMs
-        val secs = maxOf(0L, endMs - rxStartMs) / 1000.0
+        // Rates are measured from the first to the last received packet, so a late TX start
+        // or a stopped transmitter does not distort them.
+        val secs = if (rxUnique > 1) (lastNs - firstNs) / 1e9 else 0.0
         val total = rxUnique + rxMissed
         val lossPct = if (total > 0) rxMissed * 100.0 / total else 0.0
         val avg = if (ivN > 0) ivSum / ivN else 0.0
@@ -599,12 +635,38 @@ class MainActivity : Activity() {
             append("RX ${if (scanning) "running" else "stopped"}\n")
             append("callbacks=$rxCallbacks unique=$rxUnique dup=$rxDup\n")
             append("missed seq=$rxMissed (${f1(lossPct)}% loss)\n")
-            append("unique/sec=${if (secs > 0) f1(rxUnique / secs) else "0"} callbacks/sec=${if (secs > 0) f1(rxCallbacks / secs) else "0"}\n")
+            append("span first->last packet: ${f1(secs)} s\n")
+            append("unique/sec=${if (secs > 0) f1((rxUnique - 1) / secs) else "0"} callbacks/sec=${if (secs > 0) f1(rxCallbacks / secs) else "0"} implied TX rate=${if (secs > 0) f1((rxUnique + rxMissed - 1) / secs) else "0"}/s\n")
             append("interval ms: min=${f1(min)} avg=${f1(avg)} max=${f1(ivMax)}\n")
             append("gaps >1.5x interval: $ivLong\n")
             append("interval histogram ms: <50:${ivBuckets[0]} 50-150:${ivBuckets[1]} 150-250:${ivBuckets[2]} 250-350:${ivBuckets[3]} >350:${ivBuckets[4]}\n")
             append("last: ${lastSize}B rssi=$lastRssi legacy=$lastLegacy")
         }
+    }
+
+    private fun startBigSend() {
+        if (!ready()) return
+        stopTx()
+        if (scanning) stopRx()
+        big.startSend()
+    }
+
+    private fun startBigReceive() {
+        if (!ready()) return
+        stopTx()
+        if (scanning) stopRx()
+        big.startReceive()
+    }
+
+    private fun copyBigReport() {
+        val t = big.reportText()
+        if (t.isEmpty()) {
+            say("no big test report yet")
+            return
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BLE Lab big test report", t))
+        Toast.makeText(this, "Big report copied", Toast.LENGTH_SHORT).show()
     }
 
     private fun copyReport() {
