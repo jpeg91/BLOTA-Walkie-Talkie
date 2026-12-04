@@ -1,0 +1,560 @@
+package com.example.blelab
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.AdvertisingSet
+import android.bluetooth.le.AdvertisingSetCallback
+import android.bluetooth.le.AdvertisingSetParameters
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.InputType
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.util.Locale
+
+// BLE Lab: capability report + TX/RX timing test for advertising-based voice transport.
+// Run TX on one phone and RX on another. One transmitter at a time (no sender ID by design).
+
+private const val MFR_ID = 0xFFFF
+private const val CHANNEL: Byte = 1
+
+private fun advErr(code: Int) = when (code) {
+    1 -> "DATA_TOO_LARGE"
+    2 -> "TOO_MANY_ADVERTISERS"
+    3 -> "ALREADY_STARTED"
+    4 -> "INTERNAL_ERROR"
+    5 -> "FEATURE_UNSUPPORTED"
+    else -> "code $code"
+}
+
+private fun f1(v: Double) = String.format(Locale.US, "%.1f", v)
+
+// ---------------------------------------------------------------- transmitters
+
+private interface Tx {
+    fun start(d: AdvertiseData)
+    fun update(d: AdvertiseData)
+    fun stop()
+    fun summary(): String
+}
+
+/** AdvertisingSet transmitter (API 26+). legacy=false -> BLE 5 extended, legacy=true -> 31-byte legacy PDU. */
+@SuppressLint("NewApi", "MissingPermission")
+private class SetTx(
+    private val adv: BluetoothLeAdvertiser,
+    private val legacy: Boolean,
+    private val say: (String) -> Unit
+) : Tx {
+    private var set: AdvertisingSet? = null
+    private var ok = 0
+    private var fail = 0
+
+    private val cb = object : AdvertisingSetCallback() {
+        override fun onAdvertisingSetStarted(s: AdvertisingSet?, txPower: Int, status: Int) {
+            if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
+                set = s
+                say("set started, tx power $txPower dBm")
+            } else say("set start FAILED: ${advErr(status)}")
+        }
+
+        override fun onAdvertisingDataSet(s: AdvertisingSet?, status: Int) {
+            if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) ok++ else {
+                fail++
+                if (fail <= 5) say("data update FAILED: ${advErr(status)}")
+            }
+        }
+
+        override fun onAdvertisingSetStopped(s: AdvertisingSet?) {
+            say("set stopped")
+        }
+    }
+
+    override fun start(d: AdvertiseData) {
+        val p = AdvertisingSetParameters.Builder()
+            .setLegacyMode(legacy)
+            .setConnectable(false)
+            .setScannable(false)
+            .setInterval(AdvertisingSetParameters.INTERVAL_LOW)
+            .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
+            .build()
+        adv.startAdvertisingSet(p, d, null, null, null, cb)
+    }
+
+    override fun update(d: AdvertiseData) {
+        set?.setAdvertisingData(d)
+    }
+
+    override fun stop() {
+        adv.stopAdvertisingSet(cb)
+        set = null
+    }
+
+    override fun summary() = "controller confirmed updates ok=$ok fail=$fail"
+}
+
+/** Works on any API: stop+start advertising on every tick (only option below API 26). */
+@SuppressLint("MissingPermission")
+private class RestartTx(
+    private val adv: BluetoothLeAdvertiser,
+    private val say: (String) -> Unit
+) : Tx {
+    private var ok = 0
+    private var fail = 0
+    private var sentNs = 0L
+    private var sumMs = 0.0
+    private var maxMs = 0.0
+
+    private val settings = AdvertiseSettings.Builder()
+        .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+        .setConnectable(false)
+        .setTimeout(0)
+        .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+        .build()
+
+    private val cb = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            ok++
+            val ms = (SystemClock.elapsedRealtimeNanos() - sentNs) / 1e6
+            sumMs += ms
+            if (ms > maxMs) maxMs = ms
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            fail++
+            if (fail <= 5) say("start FAILED: ${advErr(errorCode)}")
+        }
+    }
+
+    override fun start(d: AdvertiseData) {
+        sentNs = SystemClock.elapsedRealtimeNanos()
+        adv.startAdvertising(settings, d, cb)
+    }
+
+    override fun update(d: AdvertiseData) {
+        adv.stopAdvertising(cb)
+        sentNs = SystemClock.elapsedRealtimeNanos()
+        adv.startAdvertising(settings, d, cb)
+    }
+
+    override fun stop() {
+        adv.stopAdvertising(cb)
+    }
+
+    override fun summary(): String {
+        val avg = if (ok > 0) sumMs / ok else 0.0
+        return "restarts ok=$ok fail=$fail, start latency avg=${f1(avg)} ms max=${f1(maxMs)} ms"
+    }
+}
+
+// ---------------------------------------------------------------- activity
+
+@SuppressLint("MissingPermission")
+class MainActivity : Activity() {
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val adapter: BluetoothAdapter by lazy {
+        (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+    }
+
+    private lateinit var capsView: TextView
+    private lateinit var txView: TextView
+    private lateinit var rxView: TextView
+    private lateinit var logView: TextView
+    private lateinit var intervalEdit: EditText
+    private lateinit var sizeEdit: EditText
+    private lateinit var hwFilterBox: CheckBox
+    private lateinit var rxButton: Button
+
+    private val logLines = ArrayDeque<String>()
+
+    // TX state
+    private var tx: Tx? = null
+    private var txName = "-"
+    private var seq = 0
+    private var ticks = 0
+    private var payloadSize = 27
+    private var intervalMs = 200L
+    private var nextTickAt = 0L
+
+    // RX state
+    private var scanning = false
+    private var rxStartMs = 0L
+    private var rxCallbacks = 0
+    private var rxUnique = 0
+    private var rxDup = 0
+    private var rxMissed = 0
+    private var lastSeq = -1
+    private var lastNs = 0L
+    private var ivMin = Double.MAX_VALUE
+    private var ivMax = 0.0
+    private var ivSum = 0.0
+    private var ivN = 0
+    private var ivLong = 0
+    private var lastSize = 0
+    private var lastRssi = 0
+    private var lastLegacy = "?"
+
+    private val txTick = object : Runnable {
+        override fun run() {
+            val t = tx ?: return
+            seq = (seq + 1) and 0xFF
+            ticks++
+            t.update(buildData())
+            nextTickAt += intervalMs
+            handler.postAtTime(this, nextTickAt)
+        }
+    }
+
+    private val uiTick = object : Runnable {
+        override fun run() {
+            refreshStats()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private val scanCb = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) = onResult(result)
+        override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach { onResult(it) }
+        override fun onScanFailed(errorCode: Int) = say("scan FAILED: code $errorCode")
+    }
+
+    // ------------------------------------------------------------ UI
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
+        }
+
+        fun mono(): TextView = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+        }
+
+        fun button(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        fun row(vararg views: View) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            views.forEach { addView(it) }
+        }
+
+        capsView = mono()
+        txView = mono()
+        rxView = mono()
+        logView = mono()
+
+        intervalEdit = EditText(this).apply {
+            hint = "interval ms"
+            setText("200")
+            inputType = InputType.TYPE_CLASS_NUMBER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        sizeEdit = EditText(this).apply {
+            hint = "payload bytes (blank=auto)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        hwFilterBox = CheckBox(this).apply {
+            text = "RX: hardware scan filter (manufacturer data)"
+            isChecked = true
+        }
+        rxButton = button("RX start") { toggleRx() }
+
+        root.addView(capsView)
+        root.addView(row(button("Refresh caps") { refreshCaps() }))
+        root.addView(TextView(this).apply { text = "\n-- TRANSMIT --" })
+        root.addView(row(intervalEdit, sizeEdit))
+        root.addView(row(button("TX extended set") { startTx(0) }, button("TX legacy set") { startTx(1) }))
+        root.addView(row(button("TX legacy restart") { startTx(2) }, button("Stop TX") { stopTx() }))
+        root.addView(txView)
+        root.addView(TextView(this).apply { text = "\n-- RECEIVE --" })
+        root.addView(hwFilterBox)
+        root.addView(row(rxButton, button("Reset RX stats") { resetRx() }))
+        root.addView(rxView)
+        root.addView(TextView(this).apply { text = "\n-- LOG --" })
+        root.addView(logView)
+
+        setContentView(ScrollView(this).apply { addView(root) })
+
+        if (!hasPerms()) requestPerms()
+        refreshCaps()
+        handler.post(uiTick)
+    }
+
+    override fun onDestroy() {
+        stopTx()
+        if (scanning) stopRx()
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        refreshCaps()
+    }
+
+    // ------------------------------------------------------------ permissions
+
+    private fun neededPerms(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 31 -> arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+        Build.VERSION.SDK_INT >= 23 -> arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        else -> emptyArray()
+    }
+
+    private fun hasPerms() = Build.VERSION.SDK_INT < 23 ||
+        neededPerms().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+    private fun requestPerms() {
+        if (Build.VERSION.SDK_INT >= 23) requestPermissions(neededPerms(), 1)
+    }
+
+    private fun ready(): Boolean {
+        if (!hasPerms()) {
+            requestPerms()
+            say("grant the permission prompt, then tap again")
+            return false
+        }
+        if (!adapter.isEnabled) {
+            say("Bluetooth is off")
+            return false
+        }
+        return true
+    }
+
+    // ------------------------------------------------------------ capabilities
+
+    private fun refreshCaps() {
+        val sb = StringBuilder()
+        sb.append("Device: ${Build.MANUFACTURER} ${Build.MODEL}\n")
+        sb.append("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})\n")
+        sb.append("Bluetooth on: ${adapter.isEnabled}\n")
+        sb.append("Multi-advertisement: ${adapter.isMultipleAdvertisementSupported}\n")
+        sb.append("Offloaded filtering: ${adapter.isOffloadedFilteringSupported}\n")
+        if (Build.VERSION.SDK_INT >= 26) {
+            sb.append("Extended advertising: ${adapter.isLeExtendedAdvertisingSupported}\n")
+            sb.append("Max adv data length: ${adapter.leMaximumAdvertisingDataLength} bytes\n")
+            sb.append("LE 2M PHY: ${adapter.isLe2MPhySupported}\n")
+            sb.append("LE Coded PHY: ${adapter.isLeCodedPhySupported}\n")
+            sb.append("Periodic advertising: ${adapter.isLePeriodicAdvertisingSupported}\n")
+        } else {
+            sb.append("API < 26: legacy advertising only, no AdvertisingSet\n")
+        }
+        sb.append("Permissions granted: ${hasPerms()}\n")
+        if (Build.VERSION.SDK_INT in 23..30) sb.append("Note: Location services must be ON to scan.\n")
+        capsView.text = sb.toString()
+    }
+
+    // ------------------------------------------------------------ TX
+
+    private fun buildData(): AdvertiseData {
+        val b = ByteArray(payloadSize) { 0x55 }
+        b[0] = CHANNEL
+        b[1] = seq.toByte()
+        b[2] = 0
+        return AdvertiseData.Builder()
+            .addManufacturerData(MFR_ID, b)
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .build()
+    }
+
+    /** mode: 0 = extended set, 1 = legacy set, 2 = legacy stop/start */
+    private fun startTx(mode: Int) {
+        if (!ready()) return
+        stopTx()
+        val advr = adapter.bluetoothLeAdvertiser
+        if (advr == null) {
+            say("no advertiser available")
+            return
+        }
+        if (mode < 2 && Build.VERSION.SDK_INT < 26) {
+            say("AdvertisingSet needs API 26+")
+            return
+        }
+        if (mode == 0 && !adapter.isLeExtendedAdvertisingSupported) {
+            say("extended advertising not supported on this phone")
+            return
+        }
+        intervalMs = (intervalEdit.text.toString().toLongOrNull() ?: 200L).coerceAtLeast(20L)
+        val defaultSize = if (mode == 0) 100 else 27
+        payloadSize = (sizeEdit.text.toString().toIntOrNull() ?: defaultSize).coerceIn(3, 1000)
+
+        txName = when (mode) {
+            0 -> "extended set"
+            1 -> "legacy set"
+            else -> "legacy restart"
+        }
+        tx = when (mode) {
+            0 -> SetTx(advr, false, this::say)
+            1 -> SetTx(advr, true, this::say)
+            else -> RestartTx(advr, this::say)
+        }
+        seq = 0
+        ticks = 0
+        say("TX start: $txName, ${payloadSize}B payload every ${intervalMs}ms")
+        tx?.start(buildData())
+        nextTickAt = SystemClock.uptimeMillis() + intervalMs
+        handler.postAtTime(txTick, nextTickAt)
+    }
+
+    private fun stopTx() {
+        handler.removeCallbacks(txTick)
+        tx?.stop()
+        tx = null
+    }
+
+    // ------------------------------------------------------------ RX
+
+    private fun toggleRx() {
+        if (scanning) stopRx() else startRx()
+    }
+
+    private fun startRx() {
+        if (!ready()) return
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) {
+            say("no scanner available")
+            return
+        }
+        val filters = ArrayList<ScanFilter>()
+        if (hwFilterBox.isChecked) {
+            filters.add(
+                ScanFilter.Builder()
+                    .setManufacturerData(MFR_ID, byteArrayOf(CHANNEL), byteArrayOf(0xFF.toByte()))
+                    .build()
+            )
+        }
+        val sb = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        if (Build.VERSION.SDK_INT >= 23) {
+            sb.setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            sb.setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+        }
+        if (Build.VERSION.SDK_INT >= 26) {
+            sb.setLegacy(false) // without this, extended advertisements are never reported
+            sb.setPhy(ScanSettings.PHY_LE_ALL_SUPPORTED)
+        }
+        resetRx()
+        scanner.startScan(filters, sb.build(), scanCb)
+        scanning = true
+        rxButton.text = "RX stop"
+        say("RX start (hw filter: ${hwFilterBox.isChecked})")
+    }
+
+    private fun stopRx() {
+        adapter.bluetoothLeScanner?.stopScan(scanCb)
+        scanning = false
+        rxButton.text = "RX start"
+        say("RX stop")
+    }
+
+    private fun resetRx() {
+        rxStartMs = SystemClock.elapsedRealtime()
+        rxCallbacks = 0
+        rxUnique = 0
+        rxDup = 0
+        rxMissed = 0
+        lastSeq = -1
+        ivMin = Double.MAX_VALUE
+        ivMax = 0.0
+        ivSum = 0.0
+        ivN = 0
+        ivLong = 0
+    }
+
+    private fun onResult(r: ScanResult) {
+        val d = r.scanRecord?.getManufacturerSpecificData(MFR_ID) ?: return
+        if (d.size < 3 || d[0] != CHANNEL) return
+        rxCallbacks++
+        lastSize = d.size
+        lastRssi = r.rssi
+        lastLegacy = if (Build.VERSION.SDK_INT >= 26) r.isLegacy.toString() else "n/a"
+        val s = d[1].toInt() and 0xFF
+        if (lastSeq < 0) {
+            lastSeq = s
+            lastNs = r.timestampNanos
+            rxUnique = 1
+            return
+        }
+        if (s == lastSeq) {
+            rxDup++
+            return
+        }
+        rxMissed += (s - lastSeq - 1) and 0xFF
+        rxUnique++
+        val ms = (r.timestampNanos - lastNs) / 1e6
+        if (ms < ivMin) ivMin = ms
+        if (ms > ivMax) ivMax = ms
+        ivSum += ms
+        ivN++
+        if (ms > intervalMs * 1.5) ivLong++
+        lastSeq = s
+        lastNs = r.timestampNanos
+    }
+
+    // ------------------------------------------------------------ status
+
+    private fun refreshStats() {
+        txView.text = if (tx != null) {
+            "TX [$txName] ticks=$ticks seq=$seq\n${tx?.summary()}"
+        } else "TX idle"
+
+        val secs = (SystemClock.elapsedRealtime() - rxStartMs) / 1000.0
+        val total = rxUnique + rxMissed
+        val lossPct = if (total > 0) rxMissed * 100.0 / total else 0.0
+        val avg = if (ivN > 0) ivSum / ivN else 0.0
+        val min = if (ivN > 0) ivMin else 0.0
+        rxView.text = buildString {
+            append("RX ${if (scanning) "running" else "stopped"}\n")
+            append("callbacks=$rxCallbacks unique=$rxUnique dup=$rxDup\n")
+            append("missed seq=$rxMissed (${f1(lossPct)}% loss)\n")
+            append("unique/sec=${if (secs > 0) f1(rxUnique / secs) else "0"}\n")
+            append("interval ms: min=${f1(min)} avg=${f1(avg)} max=${f1(ivMax)}\n")
+            append("gaps >1.5x interval: $ivLong\n")
+            append("last: ${lastSize}B rssi=$lastRssi legacy=$lastLegacy")
+        }
+    }
+
+    private fun say(msg: String) {
+        handler.post {
+            val t = SystemClock.elapsedRealtime() / 1000 % 10000
+            logLines.addLast("[$t] $msg")
+            while (logLines.size > 15) logLines.removeFirst()
+            logView.text = logLines.joinToString("\n")
+        }
+    }
+}
