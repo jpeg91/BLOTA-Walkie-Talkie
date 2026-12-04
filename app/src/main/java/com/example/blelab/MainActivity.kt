@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
@@ -16,6 +17,8 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -33,6 +36,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.util.Locale
 
 // BLE Lab: capability report + TX/RX timing test for advertising-based voice transport.
@@ -66,6 +70,7 @@ private interface Tx {
 private class SetTx(
     private val adv: BluetoothLeAdvertiser,
     private val legacy: Boolean,
+    private val coded: Boolean,
     private val say: (String) -> Unit
 ) : Tx {
     private var set: AdvertisingSet? = null
@@ -93,14 +98,17 @@ private class SetTx(
     }
 
     override fun start(d: AdvertiseData) {
-        val p = AdvertisingSetParameters.Builder()
+        val pb = AdvertisingSetParameters.Builder()
             .setLegacyMode(legacy)
             .setConnectable(false)
             .setScannable(false)
             .setInterval(AdvertisingSetParameters.INTERVAL_LOW)
             .setTxPowerLevel(AdvertisingSetParameters.TX_POWER_HIGH)
-            .build()
-        adv.startAdvertisingSet(p, d, null, null, null, cb)
+        if (coded && !legacy) {
+            pb.setPrimaryPhy(BluetoothDevice.PHY_LE_CODED)
+            pb.setSecondaryPhy(BluetoothDevice.PHY_LE_CODED)
+        }
+        adv.startAdvertisingSet(pb.build(), d, null, null, null, cb)
     }
 
     override fun update(d: AdvertiseData) {
@@ -187,6 +195,7 @@ class MainActivity : Activity() {
     private lateinit var sizeEdit: EditText
     private lateinit var hwFilterBox: CheckBox
     private lateinit var rxButton: Button
+    private lateinit var codedBox: CheckBox
 
     private val logLines = ArrayDeque<String>()
 
@@ -198,6 +207,7 @@ class MainActivity : Activity() {
     private var payloadSize = 27
     private var intervalMs = 200L
     private var nextTickAt = 0L
+    private var lateMax = 0L
 
     // RX state
     private var scanning = false
@@ -213,6 +223,8 @@ class MainActivity : Activity() {
     private var ivSum = 0.0
     private var ivN = 0
     private var ivLong = 0
+    private val ivBuckets = IntArray(5)
+    private var rxStopMs = 0L
     private var lastSize = 0
     private var lastRssi = 0
     private var lastLegacy = "?"
@@ -220,6 +232,8 @@ class MainActivity : Activity() {
     private val txTick = object : Runnable {
         override fun run() {
             val t = tx ?: return
+            val late = SystemClock.uptimeMillis() - nextTickAt
+            if (late > lateMax) lateMax = late
             seq = (seq + 1) and 0xFF
             ticks++
             t.update(buildData())
@@ -289,12 +303,16 @@ class MainActivity : Activity() {
             text = "RX: hardware scan filter (manufacturer data)"
             isChecked = true
         }
+        codedBox = CheckBox(this).apply {
+            text = "TX: Coded PHY (extended set only, long range)"
+        }
         rxButton = button("RX start") { toggleRx() }
 
         root.addView(capsView)
-        root.addView(row(button("Refresh caps") { refreshCaps() }))
+        root.addView(row(button("Refresh caps") { refreshCaps() }, button("Copy report") { copyReport() }))
         root.addView(TextView(this).apply { text = "\n-- TRANSMIT --" })
         root.addView(row(intervalEdit, sizeEdit))
+        root.addView(codedBox)
         root.addView(row(button("TX extended set") { startTx(0) }, button("TX legacy set") { startTx(1) }))
         root.addView(row(button("TX legacy restart") { startTx(2) }, button("Stop TX") { stopTx() }))
         root.addView(txView)
@@ -410,22 +428,27 @@ class MainActivity : Activity() {
             say("extended advertising not supported on this phone")
             return
         }
+        if (mode == 0 && codedBox.isChecked && !adapter.isLeCodedPhySupported) {
+            say("Coded PHY not supported on this phone")
+            return
+        }
         intervalMs = (intervalEdit.text.toString().toLongOrNull() ?: 200L).coerceAtLeast(20L)
         val defaultSize = if (mode == 0) 100 else 27
         payloadSize = (sizeEdit.text.toString().toIntOrNull() ?: defaultSize).coerceIn(3, 1000)
 
         txName = when (mode) {
-            0 -> "extended set"
+            0 -> if (codedBox.isChecked) "extended set (coded PHY)" else "extended set"
             1 -> "legacy set"
             else -> "legacy restart"
         }
         tx = when (mode) {
-            0 -> SetTx(advr, false, this::say)
-            1 -> SetTx(advr, true, this::say)
+            0 -> SetTx(advr, false, codedBox.isChecked, this::say)
+            1 -> SetTx(advr, true, false, this::say)
             else -> RestartTx(advr, this::say)
         }
         seq = 0
         ticks = 0
+        lateMax = 0
         say("TX start: $txName, ${payloadSize}B payload every ${intervalMs}ms")
         tx?.start(buildData())
         nextTickAt = SystemClock.uptimeMillis() + intervalMs
@@ -478,6 +501,7 @@ class MainActivity : Activity() {
     private fun stopRx() {
         adapter.bluetoothLeScanner?.stopScan(scanCb)
         scanning = false
+        rxStopMs = SystemClock.elapsedRealtime()
         rxButton.text = "RX start"
         say("RX stop")
     }
@@ -494,6 +518,7 @@ class MainActivity : Activity() {
         ivSum = 0.0
         ivN = 0
         ivLong = 0
+        ivBuckets.fill(0)
     }
 
     private fun onResult(r: ScanResult) {
@@ -521,6 +546,13 @@ class MainActivity : Activity() {
         if (ms > ivMax) ivMax = ms
         ivSum += ms
         ivN++
+        ivBuckets[when {
+            ms < 50 -> 0
+            ms < 150 -> 1
+            ms < 250 -> 2
+            ms < 350 -> 3
+            else -> 4
+        }]++
         if (ms > intervalMs * 1.5) ivLong++
         lastSeq = s
         lastNs = r.timestampNanos
@@ -530,10 +562,11 @@ class MainActivity : Activity() {
 
     private fun refreshStats() {
         txView.text = if (tx != null) {
-            "TX [$txName] ticks=$ticks seq=$seq\n${tx?.summary()}"
+            "TX [$txName] ticks=$ticks seq=$seq max tick lateness=${lateMax} ms\n${tx?.summary()}"
         } else "TX idle"
 
-        val secs = (SystemClock.elapsedRealtime() - rxStartMs) / 1000.0
+        val endMs = if (scanning) SystemClock.elapsedRealtime() else rxStopMs
+        val secs = maxOf(0L, endMs - rxStartMs) / 1000.0
         val total = rxUnique + rxMissed
         val lossPct = if (total > 0) rxMissed * 100.0 / total else 0.0
         val avg = if (ivN > 0) ivSum / ivN else 0.0
@@ -542,11 +575,27 @@ class MainActivity : Activity() {
             append("RX ${if (scanning) "running" else "stopped"}\n")
             append("callbacks=$rxCallbacks unique=$rxUnique dup=$rxDup\n")
             append("missed seq=$rxMissed (${f1(lossPct)}% loss)\n")
-            append("unique/sec=${if (secs > 0) f1(rxUnique / secs) else "0"}\n")
+            append("unique/sec=${if (secs > 0) f1(rxUnique / secs) else "0"} callbacks/sec=${if (secs > 0) f1(rxCallbacks / secs) else "0"}\n")
             append("interval ms: min=${f1(min)} avg=${f1(avg)} max=${f1(ivMax)}\n")
             append("gaps >1.5x interval: $ivLong\n")
+            append("interval histogram ms: <50:${ivBuckets[0]} 50-150:${ivBuckets[1]} 150-250:${ivBuckets[2]} 250-350:${ivBuckets[3]} >350:${ivBuckets[4]}\n")
             append("last: ${lastSize}B rssi=$lastRssi legacy=$lastLegacy")
         }
+    }
+
+    private fun copyReport() {
+        val text = buildString {
+            append("== BLE Lab report ==\n")
+            append(capsView.text).append("\n")
+            append("TX settings: mode=$txName interval=${intervalMs}ms payload=${payloadSize}B\n")
+            append(txView.text).append("\n\n")
+            append("RX hw filter: ${hwFilterBox.isChecked}\n")
+            append(rxView.text).append("\n\n")
+            append("-- log --\n").append(logView.text)
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("BLE Lab report", text))
+        Toast.makeText(this, "Report copied", Toast.LENGTH_SHORT).show()
     }
 
     private fun say(msg: String) {
