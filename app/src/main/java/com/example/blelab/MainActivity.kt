@@ -208,6 +208,8 @@ class MainActivity : Activity() {
     private var intervalMs = 200L
     private var nextTickAt = 0L
     private var lateMax = 0L
+    private var lastTx: Tx? = null
+    private var lastTxInfo = ""
 
     // RX state
     private var scanning = false
@@ -236,7 +238,13 @@ class MainActivity : Activity() {
             if (late > lateMax) lateMax = late
             seq = (seq + 1) and 0xFF
             ticks++
-            t.update(buildData())
+            try {
+                t.update(buildData())
+            } catch (e: Exception) {
+                say("TX update rejected: ${e.javaClass.simpleName}: ${e.message}")
+                stopTx()
+                return
+            }
             nextTickAt += intervalMs
             handler.postAtTime(this, nextTickAt)
         }
@@ -450,14 +458,28 @@ class MainActivity : Activity() {
         ticks = 0
         lateMax = 0
         say("TX start: $txName, ${payloadSize}B payload every ${intervalMs}ms")
-        tx?.start(buildData())
+        try {
+            tx?.start(buildData())
+        } catch (e: Exception) {
+            say("TX start rejected: ${e.javaClass.simpleName}: ${e.message}")
+            tx = null
+            return
+        }
         nextTickAt = SystemClock.uptimeMillis() + intervalMs
         handler.postAtTime(txTick, nextTickAt)
     }
 
     private fun stopTx() {
         handler.removeCallbacks(txTick)
-        tx?.stop()
+        tx?.let {
+            lastTx = it
+            lastTxInfo = "[$txName] ticks=$ticks max tick lateness=$lateMax ms"
+            try {
+                it.stop()
+            } catch (e: Exception) {
+                say("TX stop error: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
         tx = null
     }
 
@@ -561,9 +583,11 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ status
 
     private fun refreshStats() {
-        txView.text = if (tx != null) {
-            "TX [$txName] ticks=$ticks seq=$seq max tick lateness=${lateMax} ms\n${tx?.summary()}"
-        } else "TX idle"
+        txView.text = when {
+            tx != null -> "TX [$txName] ticks=$ticks seq=$seq max tick lateness=${lateMax} ms\n${tx?.summary()}"
+            lastTx != null -> "TX idle. Last run $lastTxInfo\n${lastTx?.summary()}"
+            else -> "TX idle"
+        }
 
         val endMs = if (scanning) SystemClock.elapsedRealtime() else rxStopMs
         val secs = maxOf(0L, endMs - rxStartMs) / 1000.0
