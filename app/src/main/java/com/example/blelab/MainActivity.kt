@@ -488,6 +488,7 @@ class MainActivity : Activity() {
             sb.append("API < 26: legacy advertising only, no AdvertisingSet\n")
         }
         sb.append("Permissions granted: ${hasPerms()}\n")
+        sb.append("Codec 2 native library loaded: ${Codec2Native.available}\n")
         if (Build.VERSION.SDK_INT in 23..30) sb.append("Note: Location services must be ON to scan.\n")
         capsView.text = sb.toString()
     }
