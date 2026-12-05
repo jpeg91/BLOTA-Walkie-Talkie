@@ -234,7 +234,7 @@ class WalkieActivity : Activity() {
 
     private fun startListening() {
         if (!ready()) return
-        rx.channel = channel
+        rx.currentChannel = channel
         if (rx.start()) listenButton.text = "Stop listening"
     }
 
