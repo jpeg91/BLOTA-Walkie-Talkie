@@ -30,7 +30,9 @@ jobs:
         id: fetch
         continue-on-error: true
         run: |
-          git clone --depth 1 https://github.com/drowe67/codec2.git third_party/codec2
+          # Pinned to the commit that was current when this was first set up.
+          git clone https://github.com/drowe67/codec2.git third_party/codec2
+          git -C third_party/codec2 checkout 310777b
           git -C third_party/codec2 log -1 --oneline
 
       - name: Build Codec 2 for Android
