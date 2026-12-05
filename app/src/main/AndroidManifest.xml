@@ -31,7 +31,17 @@
         android:label="BLE Lab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
+            android:name=".WalkieActivity"
+            android:label="BT Walkie-Talkie"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
             android:name=".MainActivity"
+            android:label="BLE Lab"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
