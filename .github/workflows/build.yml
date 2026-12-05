@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -23,6 +23,30 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+
+      # Codec 2 is optional: if fetching or building it fails, the APK is still built without it
+      # (the Voice Lab then offers only the test codec) and the log shows what went wrong.
+      - name: Fetch Codec 2 source
+        id: fetch
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/drowe67/codec2.git third_party/codec2
+          git -C third_party/codec2 log -1 --oneline
+
+      - name: Build Codec 2 for Android
+        id: codec2
+        if: steps.fetch.outcome == 'success'
+        continue-on-error: true
+        run: bash scripts/build-codec2-android.sh
+
+      - name: Codec 2 status
+        run: |
+          if ls app/src/main/jniLibs/*/libcodec2jni.so >/dev/null 2>&1; then
+            echo "Codec 2 native library: INCLUDED"
+            ls -l app/src/main/jniLibs/*/libcodec2jni.so
+          else
+            echo "::warning::Codec 2 native library was NOT built, so the APK only has the test codec. See the 'Build Codec 2 for Android' step."
+          fi
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -38,6 +62,16 @@ jobs:
         with:
           name: ble-lab-debug-apk
           path: ble-lab-*.apk
+
+      - name: Upload Codec 2 build logs on failure
+        if: steps.codec2.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: codec2-build-logs
+          path: |
+            build/**/CMakeError.log
+            build/**/CMakeOutput.log
+          if-no-files-found: ignore
 
       - name: Upload build reports on failure
         if: failure()
