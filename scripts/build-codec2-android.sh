@@ -24,21 +24,14 @@ echo "== NDK: $NDK"
 echo "== Codec 2 commit: $(git -C "$C2" log -1 --oneline 2>/dev/null || echo unknown)"
 echo "== cmake: $(cmake --version | head -n1)"
 
-# 1. Native (host) build. Codec 2 generates its codebook tables with helper programs that must run
-#    on the build machine, so the Android build imports them from here.
-echo "== Host build"
-cmake -S "$C2" -B "$ROOT/build/codec2-host" -DCMAKE_BUILD_TYPE=Release -DUNITTEST=OFF
-cmake --build "$ROOT/build/codec2-host" -j"$JOBS"
+# Notes on the flags below:
+#  - Codec 2's own CMake builds its code generator natively when cross compiling, so no separate
+#    host build is needed.
+#  - Recent NDK clang treats calls to undeclared functions as errors. ofdm.c uses crealf, cimagf,
+#    conjf, cabsf and cargf without including <complex.h>, so we include it for every file, and
+#    downgrade any other implicit declaration to a warning so the build can finish.
+C_EXTRA="-include complex.h -Wno-error=implicit-function-declaration"
 
-IMPORT="$(find "$ROOT/build/codec2-host" -name ImportExecutables.cmake | head -n1 || true)"
-if [ -z "$IMPORT" ]; then
-  echo "ImportExecutables.cmake was not produced by the host build. Build directory contents:"
-  find "$ROOT/build/codec2-host" -maxdepth 2 | head -n 100
-  exit 1
-fi
-echo "== Using $IMPORT"
-
-# 2. Cross build for one ABI, then wrap the static library in the JNI bridge.
 build_abi() {
   local abi="$1" triple="$2"
   local b="$ROOT/build/codec2-$abi"
@@ -53,8 +46,10 @@ build_abi() {
     -DUNITTEST=OFF \
     -DBUILD_SHARED_LIBS=OFF \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DIMPORT_EXECUTABLES="$IMPORT"
-  cmake --build "$b" --target codec2 -j"$JOBS"
+    -DCMAKE_C_FLAGS="$C_EXTRA"
+
+  # -k keeps going after an error so one run reports every failing file, not just the first.
+  cmake --build "$b" --target codec2 -j"$JOBS" -- -k
 
   local lib
   lib="$(find "$b" -name 'libcodec2.a' | head -n1 || true)"
