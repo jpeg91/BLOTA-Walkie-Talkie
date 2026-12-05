@@ -1,6 +1,6 @@
 // JNI bridge between Kotlin (Codec2Native in Codecs.kt) and the Codec 2 C library.
-// NOT built yet: the Gradle project has no native build step until the Codec 2 sourcing approach
-// is agreed. Until libcodec2jni.so is present in the APK, the app simply hides the Codec 2 options.
+// Built by scripts/build-codec2-android.sh into app/src/main/jniLibs/<abi>/libcodec2jni.so.
+// If that library is missing from the APK, the app simply hides the Codec 2 options.
 
 #include <jni.h>
 #include <stdint.h>
@@ -8,15 +8,29 @@
 #include <string.h>
 #include "codec2.h"
 
+/* Each mode is guarded, because upstream Codec 2 removes modes from time to time. */
 static int mode_from_name(const char *n) {
+#ifdef CODEC2_MODE_3200
     if (!strcmp(n, "3200")) return CODEC2_MODE_3200;
+#endif
+#ifdef CODEC2_MODE_2400
     if (!strcmp(n, "2400")) return CODEC2_MODE_2400;
+#endif
+#ifdef CODEC2_MODE_1600
     if (!strcmp(n, "1600")) return CODEC2_MODE_1600;
+#endif
+#ifdef CODEC2_MODE_1400
     if (!strcmp(n, "1400")) return CODEC2_MODE_1400;
+#endif
+#ifdef CODEC2_MODE_1300
     if (!strcmp(n, "1300")) return CODEC2_MODE_1300;
+#endif
+#ifdef CODEC2_MODE_1200
     if (!strcmp(n, "1200")) return CODEC2_MODE_1200;
+#endif
+#ifdef CODEC2_MODE_700C
     if (!strcmp(n, "700C")) return CODEC2_MODE_700C;
-    if (!strcmp(n, "450")) return CODEC2_MODE_450;
+#endif
     return -1;
 }
 
