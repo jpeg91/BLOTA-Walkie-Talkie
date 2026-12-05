@@ -26,7 +26,7 @@ import java.util.Random
 //   test packet   : [0]=channel(1) [1]=seq [2]=1 [3]=runId [4]=step [5]=schedule version, rest filler
 //   report chunk  : [0]=channel(1) [1]=seq [2]=2 [3]=runId [4]=chunk index [5]=chunk count, then data
 
-internal const val BT_VERSION = 1
+internal const val BT_VERSION = 2
 private const val T_TEST = 1
 private const val T_REPORT = 2
 private const val REPORT_SECONDS = 30
@@ -48,20 +48,25 @@ private class Step(
     val payload: Int,
     val coded: Boolean,
     val durationSec: Int,
-    val probe: Boolean = false
+    val probe: Boolean = false,
+    val sets: Int = 1 // parallel advertising sets carrying the same payload
 )
 
 // Keep seq below 256 inside a step: durationSec * 1000 / intervalMs must stay under 256.
 private val BIG_STEPS: List<Step> = listOf(
     Step("legacy set 200ms", 1, 200, 27, false, 20),
-    Step("legacy set 160ms", 1, 160, 27, false, 20),
-    Step("legacy set 120ms", 1, 120, 27, false, 20),
     Step("legacy set 100ms", 1, 100, 27, false, 20),
+    Step("legacy set 240ms", 1, 240, 27, false, 20),
     Step("legacy set 300ms", 1, 300, 27, false, 20),
+    Step("legacy set 400ms", 1, 400, 27, false, 20),
+    Step("legacy set 500ms", 1, 500, 27, false, 20),
     Step("legacy restart 200ms", 2, 200, 27, false, 20),
     Step("probe: 28 byte legacy payload (sender only)", 1, 200, 28, false, 0, true),
+    Step("2 parallel legacy sets, 100ms", 1, 100, 27, false, 20, sets = 2),
+    Step("2 parallel legacy sets, 200ms", 1, 200, 27, false, 20, sets = 2),
+    Step("3 parallel legacy sets, 100ms", 1, 100, 27, false, 20, sets = 3),
+    Step("3 parallel legacy sets, 200ms", 1, 200, 27, false, 20, sets = 3),
     Step("extended set 200ms 100B", 0, 200, 100, false, 20),
-    Step("extended set 100ms 100B", 0, 100, 100, false, 20),
     Step("extended coded PHY 200ms 100B", 0, 200, 100, true, 20),
     Step("legacy set 200ms (repeat of first step)", 1, 200, 27, false, 20)
 )
@@ -242,6 +247,7 @@ internal class BigTest(
 
     private fun supported(st: Step): Boolean {
         if (st.probe) return Build.VERSION.SDK_INT >= 26
+        if (st.sets > 1 && !adapter.isMultipleAdvertisementSupported) return false
         if (st.mode == 0) {
             if (Build.VERSION.SDK_INT < 26) return false
             if (!adapter.isLeExtendedAdvertisingSupported) return false
@@ -250,10 +256,14 @@ internal class BigTest(
         return true
     }
 
-    private fun makeTx(advr: BluetoothLeAdvertiser, st: Step): Tx = when (effectiveMode(st)) {
-        0 -> SetTx(advr, false, st.coded, say)
-        1 -> SetTx(advr, true, false, say)
-        else -> RestartTx(advr, say)
+    private fun makeTx(advr: BluetoothLeAdvertiser, st: Step): Tx {
+        fun one(): Tx = when (effectiveMode(st)) {
+            0 -> SetTx(advr, false, st.coded, say)
+            1 -> SetTx(advr, true, false, say)
+            else -> RestartTx(advr, say)
+        }
+        if (st.sets <= 1) return one()
+        return MultiTx(handler, List(st.sets) { one() }, 100L / st.sets)
     }
 
     private fun buildTest(st: Step): AdvertiseData {
@@ -746,4 +756,68 @@ internal class BigTest(
         }
         return sb.toString()
     }
+}
+
+/**
+ * Several advertising sets carrying the same payload, started a fraction of the 100 ms advertising
+ * interval apart so their transmissions interleave. Each payload is then on the air several times
+ * as often, without any extra data.
+ */
+internal class MultiTx(
+    private val handler: Handler,
+    private val parts: List<Tx>,
+    private val staggerMs: Long
+) : Tx {
+    private var last: AdvertiseData? = null
+    private val started = BooleanArray(parts.size)
+    private var gen = 0
+    private var lateStartFailures = 0
+
+    override fun start(d: AdvertiseData) {
+        last = d
+        gen++
+        val g = gen
+        parts[0].start(d)
+        started[0] = true
+        for (i in 1 until parts.size) {
+            handler.postDelayed({
+                if (g == gen) {
+                    val latest = last
+                    if (latest != null) {
+                        try {
+                            parts[i].start(latest)
+                            started[i] = true
+                        } catch (e: Exception) {
+                            lateStartFailures++
+                        }
+                    }
+                }
+            }, staggerMs * i)
+        }
+    }
+
+    override fun update(d: AdvertiseData) {
+        last = d
+        for (i in parts.indices) if (started[i]) parts[i].update(d)
+    }
+
+    override fun stop() {
+        gen++
+        for (i in parts.indices) {
+            if (started[i]) {
+                try {
+                    parts[i].stop()
+                } catch (e: Exception) {
+                    lateStartFailures++
+                }
+                started[i] = false
+            }
+        }
+    }
+
+    override fun summary() = parts.joinToString(" | ") { it.summary() }
+
+    override fun okCount() = parts.sumOf { it.okCount() }
+
+    override fun failCount() = parts.sumOf { it.failCount() } + lateStartFailures
 }

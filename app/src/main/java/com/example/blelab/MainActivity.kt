@@ -30,11 +30,14 @@ import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Locale
@@ -84,7 +87,10 @@ internal class SetTx(
             if (status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
                 set = s
                 say("set started, tx power $txPower dBm")
-            } else say("set start FAILED: ${advErr(status)}")
+            } else {
+                fail++
+                say("set start FAILED: ${advErr(status)}")
+            }
         }
 
         override fun onAdvertisingDataSet(s: AdvertisingSet?, status: Int) {
@@ -208,6 +214,14 @@ class MainActivity : Activity() {
     private lateinit var codedBox: CheckBox
     private lateinit var noteEdit: EditText
     private lateinit var bigView: TextView
+    private lateinit var voiceStatus: TextView
+    private lateinit var lossLabel: TextView
+    private lateinit var lossBar: SeekBar
+    private lateinit var codecSpinner: Spinner
+    private lateinit var batchSpinner: Spinner
+    private lateinit var repeatBox: CheckBox
+    private val batchChoices = listOf(120, 160, 200, 240, 280, 300, 400)
+    private val voice by lazy { VoiceLab(handler, this::say) { voiceStatus.text = it } }
 
     private val logLines = ArrayDeque<String>()
 
@@ -339,6 +353,35 @@ class MainActivity : Activity() {
             )
         }
         bigView = mono().apply { textSize = 11f }
+        voiceStatus = mono().apply { text = "Voice Lab idle" }
+        lossLabel = TextView(this).apply { text = "simulated packet loss: 15%" }
+        lossBar = SeekBar(this).apply {
+            max = 50
+            progress = 15
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    lossLabel.text = "simulated packet loss: $p%"
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        codecSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, codecChoices())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        batchSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                batchChoices.map { "$it ms per packet" }
+            )
+            setSelection(2)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        repeatBox = CheckBox(this).apply { text = "fill lost packets with previous audio (instead of silence)" }
         rxButton = button("RX start") { toggleRx() }
 
         root.addView(capsView)
@@ -348,6 +391,19 @@ class MainActivity : Activity() {
         root.addView(row(button("Big Test - Send") { startBigSend() }, button("Big Test - Receive") { startBigReceive() }))
         root.addView(row(button("Stop Big Test") { big.stop() }, button("Copy big report") { copyBigReport() }))
         root.addView(bigView)
+        root.addView(TextView(this).apply { text = "\n-- VOICE LAB (record, codec, simulated loss, play) --" })
+        root.addView(row(button("Record 5 s") { voiceRecord() }, button("Play original") { voice.playOriginal() }))
+        root.addView(row(codecSpinner, batchSpinner))
+        root.addView(lossLabel)
+        root.addView(lossBar)
+        root.addView(repeatBox)
+        root.addView(
+            row(
+                button("Play via codec + loss") { voicePlay(lossBar.progress) },
+                button("Play via codec, no loss") { voicePlay(0) }
+            )
+        )
+        root.addView(voiceStatus)
         root.addView(TextView(this).apply { text = "\n-- TRANSMIT --" })
         root.addView(row(intervalEdit, sizeEdit))
         root.addView(codedBox)
@@ -642,6 +698,27 @@ class MainActivity : Activity() {
             append("interval histogram ms: <50:${ivBuckets[0]} 50-150:${ivBuckets[1]} 150-250:${ivBuckets[2]} 250-350:${ivBuckets[3]} >350:${ivBuckets[4]}\n")
             append("last: ${lastSize}B rssi=$lastRssi legacy=$lastLegacy")
         }
+    }
+
+    private fun hasMic() = Build.VERSION.SDK_INT < 23 ||
+        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    private fun voiceRecord() {
+        if (!hasMic()) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
+            say("grant the microphone permission, then tap Record again")
+            return
+        }
+        voice.record(5)
+    }
+
+    private fun voicePlay(lossPct: Int) {
+        voice.playProcessed(
+            codecSpinner.selectedItem as String,
+            batchChoices[batchSpinner.selectedItemPosition],
+            lossPct,
+            repeatBox.isChecked
+        )
     }
 
     private fun startBigSend() {
