@@ -1,3 +1,4 @@
+
 package com.example.blelab
 
 import android.annotation.SuppressLint
@@ -34,7 +35,7 @@ internal class WalkieRx(
     private val say: (String) -> Unit,
     private val onState: (String) -> Unit
 ) {
-    var channel = 1
+    var currentChannel = 1
 
     @Volatile
     var jitterMs = 200
@@ -117,7 +118,7 @@ internal class WalkieRx(
         startScan()
         startPlayback()
         handler.postDelayed(watchdog, 300)
-        onState("listening on channel $channel")
+        onState("listening on channel $currentChannel")
         return true
     }
 
@@ -142,7 +143,7 @@ internal class WalkieRx(
     }
 
     fun setChannel(ch: Int) {
-        channel = ch
+        currentChannel = ch
         if (scanning) {
             try {
                 adapter.bluetoothLeScanner?.stopScan(scanCb)
@@ -153,13 +154,17 @@ internal class WalkieRx(
         }
         queue.clear()
         active = false
-        onState("listening on channel $channel")
+        onState("listening on channel $currentChannel")
     }
 
     private fun startScan() {
         val scanner = adapter.bluetoothLeScanner ?: return
         val filter = ScanFilter.Builder()
-            .setManufacturerData(MFR_ID, byteArrayOf((channel shl 1).toByte()), byteArrayOf(0xFE.toByte()))
+            .setManufacturerData(
+                MFR_ID,
+                byteArrayOf((currentChannel shl 1).toByte()),
+                byteArrayOf(0xFE.toByte())
+            )
             .build()
         val sb = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
         if (Build.VERSION.SDK_INT >= 23) {
@@ -180,7 +185,7 @@ internal class WalkieRx(
         if (muted) return
         val d = r.scanRecord?.getManufacturerSpecificData(MFR_ID) ?: return
         if (d.size < WalkieProtocol.PACKET_BYTES) return
-        if (WalkieProtocol.channelOf(d[0]) != channel) return
+        if (WalkieProtocol.channelOf(d[0]) != currentChannel) return
         val seq = d[1].toInt() and 0xFF
         val eot = WalkieProtocol.isEot(d[0])
         val now = SystemClock.elapsedRealtime()
@@ -215,7 +220,7 @@ internal class WalkieRx(
         lastPacketMs = now
         if (!active) {
             active = true
-            onState("receiving on channel $channel")
+            onState("receiving on channel $currentChannel")
         }
         if (eot) {
             queue.offer(rogerBeep())
@@ -228,7 +233,7 @@ internal class WalkieRx(
         active = false
         endedSeq = seq
         endedMs = SystemClock.elapsedRealtime()
-        onState("listening on channel $channel")
+        onState("listening on channel $currentChannel")
     }
 
     private fun framesPerPacket(c: Codec2Codec) = (WalkieProtocol.AUDIO_BYTES * 8) / c.bitsPerFrame
