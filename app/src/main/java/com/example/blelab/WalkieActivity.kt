@@ -52,7 +52,7 @@ class WalkieActivity : Activity() {
     // the receiver lives in WalkieCore so it can keep listening when this screen is gone
     private val rx: WalkieRx get() = WalkieCore.rx
 
-    private val tx by lazy {
+    private val tx: WalkieTx by lazy {
         WalkieTx(WalkieCore.adapter, handler, this::say) {
             if (!tx.isTalking()) {
                 txMode = M_NONE
