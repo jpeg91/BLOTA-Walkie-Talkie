@@ -46,15 +46,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The test bed: opened from the walkie-talkie screen, no launcher icon of its own -->
         <activity
             android:name=".MainActivity"
             android:label="BLE Lab"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="false" />
         <service
             android:name=".ListenService"
             android:exported="false"
