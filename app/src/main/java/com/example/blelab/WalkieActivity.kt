@@ -3,6 +3,7 @@ package com.example.blelab
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
@@ -19,8 +20,10 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.ToggleButton
 
 /**
  * The walkie-talkie. Hold the big button to talk; everyone listening on the same channel hears you.
@@ -37,8 +40,13 @@ class WalkieActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var pttButton: Button
     private lateinit var listenButton: Button
+    private lateinit var lockButton: Button
+    private lateinit var fileButton: Button
+    private lateinit var fileLabel: TextView
 
     private var channel = 1
+    private var txMode = M_NONE
+    private var resumeListening = false
     private val jitterChoices = listOf(0, 100, 200, 300, 400)
 
     // the receiver lives in WalkieCore so it can keep listening when this screen is gone
@@ -46,8 +54,11 @@ class WalkieActivity : Activity() {
 
     private val tx by lazy {
         WalkieTx(WalkieCore.adapter, handler, this::say) {
-            rx.muted = false
-            pttButton.text = "HOLD TO TALK"
+            if (!tx.isTalking()) {
+                txMode = M_NONE
+                rx.muted = false
+            }
+            updateTxButtons()
         }
     }
 
@@ -108,8 +119,11 @@ class WalkieActivity : Activity() {
             ).apply { topMargin = 24; bottomMargin = 24 }
             setOnTouchListener { _, ev ->
                 when (ev.action) {
-                    MotionEvent.ACTION_DOWN -> startTalk()
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> stopTalk()
+                    MotionEvent.ACTION_DOWN -> when (txMode) {
+                        M_NONE -> beginTx(M_HOLD, null)
+                        M_LOCK -> endTx() // pressing the big button ends a locked transmission
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (txMode == M_HOLD) endTx()
                 }
                 true
             }
@@ -152,6 +166,43 @@ class WalkieActivity : Activity() {
             }
         }
 
+        lockButton = button("Lock talk on") { toggleLock() }
+        val wakeBox = CheckBox(this).apply {
+            text = "hold a CPU wake lock while listening in the background (more reliable, uses more battery)"
+            isChecked = WalkieCore.holdWakeLock
+            setOnCheckedChangeListener { _, checked ->
+                WalkieCore.holdWakeLock = checked
+                WalkieCore.syncService(this@WalkieActivity)
+            }
+        }
+        val beepLabel = TextView(this).apply { text = "Roger beep volume: ${WalkieCore.beepPercent}%" }
+        val beepBar = SeekBar(this).apply {
+            max = 100
+            progress = WalkieCore.beepPercent
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    WalkieCore.beepPercent = value
+                    beepLabel.text = "Roger beep volume: $value%"
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    rx.previewBeep()
+                }
+            })
+        }
+        val pickButton = button("Choose audio file...") { pickAudio() }
+        fileLabel = TextView(this).apply { text = fileLabelText() }
+        fileButton = button("Broadcast file") { toggleFile() }
+        val loopToggle = ToggleButton(this).apply {
+            textOn = "Loop: ON"
+            textOff = "Loop: OFF"
+            isChecked = WalkieCore.loopFile
+            setOnCheckedChangeListener { _, checked -> WalkieCore.loopFile = checked }
+        }
+        val testBedButton = button("Open test bed (BLE Lab)") { openTestBed() }
+
         statsView = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 12f
@@ -165,10 +216,20 @@ class WalkieActivity : Activity() {
         root.addView(TextView(this).apply { text = "\nChannel" })
         root.addView(row(minus, channelView, plus))
         root.addView(pttButton)
+        root.addView(lockButton)
         root.addView(listenButton)
         root.addView(jitterSpinner)
         root.addView(fillBox)
         root.addView(bgBox)
+        root.addView(wakeBox)
+        root.addView(beepLabel)
+        root.addView(beepBar)
+        root.addView(TextView(this).apply { text = "\n-- broadcast an audio file --" })
+        root.addView(pickButton)
+        root.addView(fileLabel)
+        root.addView(row(fileButton, loopToggle))
+        root.addView(TextView(this).apply { text = "\n" })
+        root.addView(testBedButton)
         root.addView(TextView(this).apply { text = "\n-- stats --" })
         root.addView(statsView)
         root.addView(TextView(this).apply { text = "\n-- log --" })
@@ -184,6 +245,40 @@ class WalkieActivity : Activity() {
         } else {
             requestPerms()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (resumeListening) { // coming back from the test bed
+            resumeListening = false
+            startListening()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        val uri = data?.data
+        if (code != REQ_AUDIO || result != RESULT_OK || uri == null) return
+        val app = applicationContext
+        fileLabel.text = "decoding..."
+        Thread {
+            try {
+                val name = AudioImport.displayName(app, uri)
+                val pcm = AudioImport.decode(app, uri)
+                handler.post {
+                    WalkieCore.loadedPcm = pcm
+                    WalkieCore.loadedName = name
+                    fileLabel.text = fileLabelText()
+                    say("loaded $name: ${pcm.size / 8000} s at 8 kHz mono")
+                }
+            } catch (e: Throwable) {
+                handler.post {
+                    fileLabel.text = fileLabelText()
+                    say("could not read that file: ${e.javaClass.simpleName}: ${e.message}")
+                }
+            }
+        }.start()
     }
 
     override fun onDestroy() {
@@ -235,7 +330,7 @@ class WalkieActivity : Activity() {
             say("grant the permission prompts, then try again")
             return false
         }
-        if (!adapter.isEnabled) {
+        if (!WalkieCore.adapter.isEnabled) {
             say("Bluetooth is off")
             return false
         }
@@ -274,18 +369,70 @@ class WalkieActivity : Activity() {
         channelView.text = channel.toString()
     }
 
-    private fun startTalk() {
-        if (!ready()) return
+    /** Starts a transmission from the microphone (src == null) or a file; mode says which button owns it. */
+    private fun beginTx(mode: Int, src: FrameSource?): Boolean {
+        if (!ready()) return false
         rx.muted = true
-        if (tx.start(channel)) {
-            pttButton.text = "TRANSMITTING"
-        } else {
-            rx.muted = false
+        val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
+        if (ok) txMode = mode else rx.muted = false
+        updateTxButtons()
+        return ok
+    }
+
+    private fun endTx() {
+        txMode = M_NONE
+        tx.stop()
+        updateTxButtons()
+    }
+
+    private fun toggleLock() {
+        if (txMode == M_LOCK) endTx() else if (txMode == M_NONE) beginTx(M_LOCK, null)
+    }
+
+    private fun toggleFile() {
+        if (txMode == M_FILE) {
+            endTx()
+        } else if (txMode == M_NONE) {
+            val pcm = WalkieCore.loadedPcm
+            if (pcm == null) {
+                say("choose an audio file first")
+                return
+            }
+            beginTx(M_FILE, PcmFileSource(pcm) { WalkieCore.loopFile })
         }
     }
 
-    private fun stopTalk() {
-        tx.stop()
+    private fun updateTxButtons() {
+        pttButton.text = if (txMode == M_NONE) "HOLD TO TALK" else "TRANSMITTING"
+        lockButton.text = if (txMode == M_LOCK) "Stop locked talk" else "Lock talk on"
+        fileButton.text = if (txMode == M_FILE) "Stop broadcast" else "Broadcast file"
+    }
+
+    private fun pickAudio() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_AUDIO)
+    }
+
+    private fun fileLabelText(): String {
+        val p = WalkieCore.loadedPcm ?: return "No file chosen"
+        val secs = p.size / 8000
+        return "${WalkieCore.loadedName} (${secs / 60}:${(secs % 60).toString().padStart(2, '0')})"
+    }
+
+    /** The test bed uses the same radio channel, so listening and talking pause while it is open. */
+    private fun openTestBed() {
+        if (txMode != M_NONE) endTx()
+        resumeListening = rx.isListening
+        if (rx.isListening) {
+            rx.stop()
+            listenButton.text = "Start listening"
+            WalkieCore.syncService(this)
+        }
+        startActivity(Intent(this, MainActivity::class.java))
     }
 
     // ------------------------------------------------------------ status
@@ -301,4 +448,12 @@ class WalkieActivity : Activity() {
     }
 
     private fun say(msg: String) = WalkieCore.say(msg)
+
+    private companion object {
+        const val M_NONE = 0
+        const val M_HOLD = 1
+        const val M_LOCK = 2
+        const val M_FILE = 3
+        const val REQ_AUDIO = 3
+    }
 }

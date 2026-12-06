@@ -29,7 +29,7 @@ internal object WalkieCore {
         get() = (appContext!!.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
 
     val rx: WalkieRx by lazy {
-        WalkieRx(adapter, handler, { m -> say(m) }) { s -> rxState = s }
+        WalkieRx(adapter, handler, { m -> say(m) }) { s -> rxState = s }.also { it.beepLevel = beepAmplitude(beepPercent) }
     }
 
     private fun prefs() = appContext!!.getSharedPreferences("walkie", Context.MODE_PRIVATE)
@@ -40,6 +40,36 @@ internal object WalkieCore {
         set(v) {
             prefs().edit().putBoolean("background", v).apply()
         }
+
+    /** Hold a CPU wake lock while listening in the background (reliable, but uses more battery). */
+    var holdWakeLock: Boolean
+        get() = prefs().getBoolean("wakelock", true)
+        set(v) {
+            prefs().edit().putBoolean("wakelock", v).apply()
+        }
+
+    /** Roger beep volume slider, 0 (silent) to 100. */
+    var beepPercent: Int
+        get() = prefs().getInt("beep", 45)
+        set(v) {
+            prefs().edit().putInt("beep", v).apply()
+            rx.beepLevel = beepAmplitude(v)
+        }
+
+    private fun beepAmplitude(pct: Int): Int {
+        val f = pct.coerceIn(0, 100) / 100.0
+        return (10000 * f * f).toInt() // squared so the slider feels even
+    }
+
+    // ---- imported audio file (8 kHz mono), kept here so it survives the screen being recreated
+    @Volatile
+    var loadedPcm: ShortArray? = null
+
+    @Volatile
+    var loadedName: String = ""
+
+    @Volatile
+    var loopFile = false
 
     /** Runs the foreground service exactly while we are listening with background listening on. */
     fun syncService(context: Context) {

@@ -9,14 +9,24 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 
+/** Where the transmitter gets its 40 ms frames of 8 kHz mono audio: the microphone or an imported file. */
+internal interface FrameSource {
+    fun open(frameSamples: Int): Boolean
+
+    /** Blocks until one full frame is ready (real time); false means the source has ended or failed. */
+    fun readFrame(out: ShortArray): Boolean
+
+    fun close()
+}
+
 /** Reads 40 ms frames of 8 kHz mono audio, recording at 16 or 48 kHz and averaging down if needed. */
 @SuppressLint("MissingPermission")
-internal class MicReader {
+internal class MicReader : FrameSource {
     private var rec: AudioRecord? = null
     private var factor = 1
     private var raw = ShortArray(0)
 
-    fun open(frameSamples: Int): Boolean {
+    override fun open(frameSamples: Int): Boolean {
         for (rate in intArrayOf(8000, 16000, 48000)) {
             val minBuf = AudioRecord.getMinBufferSize(
                 rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -41,7 +51,7 @@ internal class MicReader {
     }
 
     /** Blocks until one full frame has been read. */
-    fun readFrame(out: ShortArray): Boolean {
+    override fun readFrame(out: ShortArray): Boolean {
         val r = rec ?: return false
         var got = 0
         while (got < raw.size) {
@@ -57,7 +67,7 @@ internal class MicReader {
         return true
     }
 
-    fun close() {
+    override fun close() {
         try {
             rec?.stop()
         } catch (e: Exception) {
@@ -94,7 +104,10 @@ internal class WalkieTx(
 
     fun isTalking() = running
 
-    fun start(channel: Int): Boolean {
+    fun start(channel: Int): Boolean = startWith(channel, MicReader())
+
+    /** Starts transmitting from any frame source (microphone or file). */
+    fun startWith(channel: Int, src: FrameSource): Boolean {
         if (running) return true
         if (adapter.bluetoothLeAdvertiser == null) {
             say("no advertiser available (Bluetooth off?)")
@@ -104,7 +117,7 @@ internal class WalkieTx(
         if (old != null && old.isAlive) old.join(400)
         stopToken++ // cancels a pending tail stop, so a quick re-press keeps the advertisement running
         running = true
-        val t = Thread { captureLoop(channel) }
+        val t = Thread { captureLoop(channel, src) }
         thread = t
         t.start()
         return true
@@ -117,16 +130,15 @@ internal class WalkieTx(
 
     // ------------------------------------------------------------ capture thread
 
-    private fun captureLoop(channel: Int) {
+    private fun captureLoop(channel: Int, src: FrameSource) {
         var codec: Codec2Codec? = null
-        val mic = MicReader()
         var eotSent = false
         try {
             val c = Codec2Codec(WalkieProtocol.MODE)
             codec = c
             val fs = c.frameSamples
-            if (!mic.open(fs)) {
-                handler.post { say("microphone unavailable") }
+            if (!src.open(fs)) {
+                handler.post { say("audio source unavailable (microphone busy or file empty)") }
                 return
             }
             val perPacket = (WalkieProtocol.AUDIO_BYTES * 8) / c.bitsPerFrame
@@ -134,7 +146,7 @@ internal class WalkieTx(
             val silence = ShortArray(fs)
             val frames = ArrayList<ByteArray>()
             while (running) {
-                if (!mic.readFrame(buf)) break
+                if (!src.readFrame(buf)) break
                 frames.add(c.encode(buf, 0))
                 if (frames.size == perPacket) {
                     emit(frames, c.bitsPerFrame, channel, false)
@@ -147,7 +159,7 @@ internal class WalkieTx(
         } catch (e: Throwable) {
             handler.post { say("transmit error: ${e.javaClass.simpleName}: ${e.message}") }
         } finally {
-            mic.close()
+            src.close()
             codec?.release()
             running = false
             if (!eotSent) handler.post { onIdle() }

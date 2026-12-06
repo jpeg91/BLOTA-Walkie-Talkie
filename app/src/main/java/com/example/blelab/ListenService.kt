@@ -29,20 +29,29 @@ class ListenService : Service() {
         } else {
             startForeground(NOTIF_ID, n)
         }
-        if (wakeLock == null) {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "blelab:listen").apply {
-                setReferenceCounted(false)
-                acquire()
+        // re-evaluated on every start command, so the checkbox takes effect while listening
+        if (WalkieCore.holdWakeLock) {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "blelab:listen").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
             }
+        } else {
+            releaseWakeLock()
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    private fun releaseWakeLock() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
-        super.onDestroy()
     }
 
     private fun buildNotification(): Notification {

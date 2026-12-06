@@ -35,9 +35,9 @@ internal class WalkieRx(
     private val say: (String) -> Unit,
     private val onState: (String) -> Unit
 ) {
-    private companion object {
-        const val BEEP_LEVEL = 2000 // roger beep amplitude (was 7000, too loud)
-    }
+    /** Roger beep amplitude (0..32767); set from the volume slider via WalkieCore. */
+    @Volatile
+    var beepLevel = 2000
 
     var currentChannel = 1
 
@@ -268,12 +268,36 @@ internal class WalkieRx(
         return ShortArray(size)
     }
 
+    /** Plays one roger beep right now (for the volume slider), whether or not we are listening. */
+    fun previewBeep() {
+        val pcm = rogerBeep()
+        Thread {
+            try {
+                val min = AudioTrack.getMinBufferSize(
+                    8000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                @Suppress("DEPRECATION")
+                val t = AudioTrack(
+                    AudioManager.STREAM_MUSIC, 8000,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(min, pcm.size * 2), AudioTrack.MODE_STATIC
+                )
+                t.write(pcm, 0, pcm.size)
+                t.play()
+                Thread.sleep(300)
+                t.release()
+            } catch (e: Exception) {
+                // ignore: preview only
+            }
+        }.start()
+    }
+
     private fun rogerBeep(): ShortArray {
         val out = ShortArray(8 * 140) // 140 ms
         for (i in out.indices) {
             val f = if (i < 8 * 70) 1400.0 else 1000.0
             val fade = minOf(1.0, minOf(i, out.size - i) / 40.0)
-            out[i] = (sin(2 * PI * f * i / 8000.0) * BEEP_LEVEL * fade).toInt().toShort()
+            out[i] = (sin(2 * PI * f * i / 8000.0) * beepLevel * fade).toInt().toShort()
         }
         return out
     }
