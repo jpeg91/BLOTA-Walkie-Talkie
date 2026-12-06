@@ -98,10 +98,15 @@ internal class WalkieTx(
     private var tx: Tx? = null
     private var seq = 0
     private var stopToken = 0
+    private var lastModeSent = 0 // for the log line when a transmission starts
 
     /** Index into WalkieProtocol.MODES, read once when a transmission starts. */
     @Volatile
     var modeIndex = 0
+
+    /** Parallel advertising sets carrying each packet (1-3), read when a transmission's first packet is sent. */
+    @Volatile
+    var parallelSets = 1
 
     var packetsSent = 0
         private set
@@ -122,6 +127,7 @@ internal class WalkieTx(
         stopToken++ // cancels a pending tail stop, so a quick re-press keeps the advertisement running
         running = true
         val mode = modeIndex.coerceIn(0, WalkieProtocol.MODES.size - 1)
+        lastModeSent = mode
         val t = Thread { captureLoop(channel, mode, src) }
         thread = t
         t.start()
@@ -196,7 +202,15 @@ internal class WalkieTx(
         try {
             val cur = tx
             if (cur == null) {
-                val nt: Tx = if (Build.VERSION.SDK_INT >= 26) SetTx(advr, true, false, say) else RestartTx(advr, say)
+                fun one(): Tx = if (Build.VERSION.SDK_INT >= 26) SetTx(advr, true, false, say) else RestartTx(advr, say)
+                var n = parallelSets.coerceIn(1, 3)
+                if (n > 1 && (Build.VERSION.SDK_INT < 26 || !adapter.isMultipleAdvertisementSupported)) {
+                    say("parallel sets not supported on this phone, using 1")
+                    n = 1
+                }
+                say("sending: ${WalkieProtocol.MODES[lastModeSent]}, $n set(s)")
+                // several sets carrying the same packet, started a fraction of the 100 ms interval apart
+                val nt: Tx = if (n > 1) MultiTx(handler, List(n) { one() }, 100L / n) else one()
                 tx = nt
                 nt.start(d)
             } else {

@@ -26,7 +26,7 @@ import java.util.Random
 //   test packet   : [0]=channel(1) [1]=seq [2]=1 [3]=runId [4]=step [5]=schedule version, rest filler
 //   report chunk  : [0]=channel(1) [1]=seq [2]=2 [3]=runId [4]=chunk index [5]=chunk count, then data
 
-internal const val BT_VERSION = 2
+internal const val BT_VERSION = 3
 private const val T_TEST = 1
 private const val T_REPORT = 2
 private const val REPORT_SECONDS = 30
@@ -66,6 +66,13 @@ private val BIG_STEPS: List<Step> = listOf(
     Step("2 parallel legacy sets, 200ms", 1, 200, 27, false, 20, sets = 2),
     Step("3 parallel legacy sets, 100ms", 1, 100, 27, false, 20, sets = 3),
     Step("3 parallel legacy sets, 200ms", 1, 200, 27, false, 20, sets = 3),
+    // the packet rates of the walkie-talkie's 1200 (160 ms) and 2400 (80 ms) modes, with and without parallel sets
+    Step("legacy set 160ms (walkie 1200 rate)", 1, 160, 27, false, 20),
+    Step("legacy set 80ms (walkie 2400 rate)", 1, 80, 27, false, 20),
+    Step("2 parallel legacy sets, 160ms", 1, 160, 27, false, 20, sets = 2),
+    Step("2 parallel legacy sets, 80ms", 1, 80, 27, false, 20, sets = 2),
+    Step("3 parallel legacy sets, 160ms", 1, 160, 27, false, 20, sets = 3),
+    Step("3 parallel legacy sets, 80ms", 1, 80, 27, false, 20, sets = 3),
     Step("extended set 200ms 100B", 0, 200, 100, false, 20),
     Step("extended coded PHY 200ms 100B", 0, 200, 100, true, 20),
     Step("legacy set 200ms (repeat of first step)", 1, 200, 27, false, 20)

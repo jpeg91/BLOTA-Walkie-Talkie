@@ -55,6 +55,13 @@ internal object WalkieCore {
             prefs().edit().putInt("quality", v).apply()
         }
 
+    /** How many parallel advertising sets carry each packet when we transmit (1-3). */
+    var parallelSets: Int
+        get() = prefs().getInt("sets", 1).coerceIn(1, 3)
+        set(v) {
+            prefs().edit().putInt("sets", v).apply()
+        }
+
     /** Roger beep volume slider, 0 (silent) to 100. */
     var beepPercent: Int
         get() = prefs().getInt("beep", 45)

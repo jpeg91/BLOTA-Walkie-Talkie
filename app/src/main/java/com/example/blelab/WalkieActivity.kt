@@ -147,6 +147,26 @@ class WalkieActivity : Activity() {
             }
         }
 
+        val setsSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@WalkieActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf(
+                    "Parallel sets: 1 (normal)",
+                    "Parallel sets: 2 (each packet sent twice, staggered)",
+                    "Parallel sets: 3 (each packet sent three times, staggered)"
+                )
+            )
+            setSelection(WalkieCore.parallelSets - 1)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    WalkieCore.parallelSets = pos + 1
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+
         val jitterSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@WalkieActivity,
@@ -234,6 +254,7 @@ class WalkieActivity : Activity() {
         root.addView(pttButton)
         root.addView(lockButton)
         root.addView(qualitySpinner)
+        root.addView(setsSpinner)
         root.addView(listenButton)
         root.addView(jitterSpinner)
         root.addView(fillBox)
@@ -391,6 +412,7 @@ class WalkieActivity : Activity() {
         if (!ready()) return false
         rx.muted = true
         tx.modeIndex = WalkieCore.qualityIndex
+        tx.parallelSets = WalkieCore.parallelSets
         val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
         if (ok) txMode = mode else rx.muted = false
         updateTxButtons()
