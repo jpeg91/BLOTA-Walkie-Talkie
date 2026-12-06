@@ -20,7 +20,7 @@ import kotlin.math.sin
 
 /**
  * Listener. Scans for packets on the chosen channel, drops repeats by sequence number, decodes each
- * packet to 280 ms of audio and feeds a playback thread through a queue.
+ * packet to 80-280 ms of audio (depending on the mode in its header) and feeds a playback thread through a queue.
  *
  *  - Missing packets (a gap in the sequence numbers) become silence, or a quieter repeat of the last
  *    packet, so speech timing stays natural.
@@ -71,8 +71,12 @@ internal class WalkieRx(
     var lastRssi = 0
         private set
 
-    private var codec: Codec2Codec? = null
+    private val codecs = HashMap<Int, Codec2Codec>() // one decoder per mode, made when first needed
     private var scanning = false
+
+    /** Index into WalkieProtocol.MODES of the last packet received. */
+    var lastMode = 0
+        private set
 
     @Volatile
     private var playing = false
@@ -114,7 +118,7 @@ internal class WalkieRx(
             return false
         }
         try {
-            codec = Codec2Codec(WalkieProtocol.MODE)
+            codecFor(0)
         } catch (e: Throwable) {
             say("Codec 2 unavailable: ${e.message}")
             return false
@@ -141,8 +145,8 @@ internal class WalkieRx(
         playThread = null
         queue.clear()
         active = false
-        codec?.release()
-        codec = null
+        codecs.values.forEach { it.release() }
+        codecs.clear()
         onState("not listening")
     }
 
@@ -166,8 +170,8 @@ internal class WalkieRx(
         val filter = ScanFilter.Builder()
             .setManufacturerData(
                 MFR_ID,
-                byteArrayOf((currentChannel shl 1).toByte()),
-                byteArrayOf(0xFE.toByte())
+                byteArrayOf((currentChannel shl 3).toByte()),
+                byteArrayOf(0xF8.toByte()) // channel bits only; mode and end flag are ignored
             )
             .build()
         val sb = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
@@ -192,6 +196,7 @@ internal class WalkieRx(
         if (WalkieProtocol.channelOf(d[0]) != currentChannel) return
         val seq = d[1].toInt() and 0xFF
         val eot = WalkieProtocol.isEot(d[0])
+        val mode = WalkieProtocol.modeOf(d[0])
         val now = SystemClock.elapsedRealtime()
         lastRssi = r.rssi
 
@@ -216,7 +221,8 @@ internal class WalkieRx(
             repeat(minOf(missing, 3)) { queue.offer(gapFill()) }
         }
 
-        val pcm = decode(d) ?: return
+        val pcm = decode(d, mode) ?: return
+        lastMode = mode
         queue.offer(pcm)
         lastPcm = pcm
         received++
@@ -242,8 +248,15 @@ internal class WalkieRx(
 
     private fun framesPerPacket(c: Codec2Codec) = (WalkieProtocol.AUDIO_BYTES * 8) / c.bitsPerFrame
 
-    private fun decode(d: ByteArray): ShortArray? {
-        val c = codec ?: return null
+    private fun codecFor(mode: Int): Codec2Codec =
+        codecs.getOrPut(mode) { Codec2Codec(WalkieProtocol.MODES[mode]) }
+
+    private fun decode(d: ByteArray, mode: Int): ShortArray? {
+        val c = try {
+            codecFor(mode)
+        } catch (e: Throwable) {
+            return null
+        }
         val per = framesPerPacket(c)
         val audio = d.copyOfRange(
             WalkieProtocol.HEADER_BYTES,
@@ -263,9 +276,7 @@ internal class WalkieRx(
         if (fillWithPrevious && prev != null) {
             return ShortArray(prev.size) { (prev[it] / 2).toShort() }
         }
-        val c = codec
-        val size = if (c != null) framesPerPacket(c) * c.frameSamples else 2240
-        return ShortArray(size)
+        return ShortArray(prev?.size ?: 2240) // silence the length of the last packet
     }
 
     /** Plays one roger beep right now (for the volume slider), whether or not we are listening. */

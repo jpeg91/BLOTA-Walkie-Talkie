@@ -48,6 +48,13 @@ internal object WalkieCore {
             prefs().edit().putBoolean("wakelock", v).apply()
         }
 
+    /** Index into WalkieProtocol.MODES: the quality used when we transmit. */
+    var qualityIndex: Int
+        get() = prefs().getInt("quality", 0).coerceIn(0, WalkieProtocol.MODES.size - 1)
+        set(v) {
+            prefs().edit().putInt("quality", v).apply()
+        }
+
     /** Roger beep volume slider, 0 (silent) to 100. */
     var beepPercent: Int
         get() = prefs().getInt("beep", 45)

@@ -99,6 +99,10 @@ internal class WalkieTx(
     private var seq = 0
     private var stopToken = 0
 
+    /** Index into WalkieProtocol.MODES, read once when a transmission starts. */
+    @Volatile
+    var modeIndex = 0
+
     var packetsSent = 0
         private set
 
@@ -117,7 +121,8 @@ internal class WalkieTx(
         if (old != null && old.isAlive) old.join(400)
         stopToken++ // cancels a pending tail stop, so a quick re-press keeps the advertisement running
         running = true
-        val t = Thread { captureLoop(channel, src) }
+        val mode = modeIndex.coerceIn(0, WalkieProtocol.MODES.size - 1)
+        val t = Thread { captureLoop(channel, mode, src) }
         thread = t
         t.start()
         return true
@@ -130,11 +135,11 @@ internal class WalkieTx(
 
     // ------------------------------------------------------------ capture thread
 
-    private fun captureLoop(channel: Int, src: FrameSource) {
+    private fun captureLoop(channel: Int, mode: Int, src: FrameSource) {
         var codec: Codec2Codec? = null
         var eotSent = false
         try {
-            val c = Codec2Codec(WalkieProtocol.MODE)
+            val c = Codec2Codec(WalkieProtocol.MODES[mode])
             codec = c
             val fs = c.frameSamples
             if (!src.open(fs)) {
@@ -149,12 +154,12 @@ internal class WalkieTx(
                 if (!src.readFrame(buf)) break
                 frames.add(c.encode(buf, 0))
                 if (frames.size == perPacket) {
-                    emit(frames, c.bitsPerFrame, channel, false)
+                    emit(frames, c.bitsPerFrame, channel, mode, false)
                     frames.clear()
                 }
             }
             while (frames.size < perPacket) frames.add(c.encode(silence, 0))
-            emit(frames, c.bitsPerFrame, channel, true)
+            emit(frames, c.bitsPerFrame, channel, mode, true)
             eotSent = true
         } catch (e: Throwable) {
             handler.post { say("transmit error: ${e.javaClass.simpleName}: ${e.message}") }
@@ -166,11 +171,11 @@ internal class WalkieTx(
         }
     }
 
-    private fun emit(frames: List<ByteArray>, bitsPerFrame: Int, channel: Int, eot: Boolean) {
+    private fun emit(frames: List<ByteArray>, bitsPerFrame: Int, channel: Int, mode: Int, eot: Boolean) {
         val audio = BitPack.pack(frames, bitsPerFrame)
         val s = seq
         seq = (seq + 1) and 0xFF
-        val packet = WalkieProtocol.build(channel, eot, s, audio)
+        val packet = WalkieProtocol.build(channel, mode, eot, s, audio)
         handler.post { deliver(packet, eot) }
     }
 

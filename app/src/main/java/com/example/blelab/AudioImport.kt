@@ -152,15 +152,17 @@ internal object AudioImport {
     }
 }
 
-/** Feeds an imported file to the transmitter in real time (one 40 ms frame per 40 ms), looping if asked. */
+/** Feeds an imported file to the transmitter in real time (one frame per frame period, 20 or 40 ms), looping if asked. */
 internal class PcmFileSource(
     private val pcm: ShortArray,
     private val loop: () -> Boolean
 ) : FrameSource {
     private var pos = 0
     private var next = 0L
+    private var periodNs = 40_000_000L
 
     override fun open(frameSamples: Int): Boolean {
+        periodNs = frameSamples * 1_000_000_000L / 8000
         next = System.nanoTime()
         return pcm.isNotEmpty()
     }
@@ -171,7 +173,7 @@ internal class PcmFileSource(
         }
         val wait = next - System.nanoTime()
         if (wait > 0) Thread.sleep(wait / 1_000_000, (wait % 1_000_000).toInt())
-        next += 40_000_000L
+        next += periodNs
         if (next < System.nanoTime() - 200_000_000L) next = System.nanoTime() // fell behind: do not rush to catch up
         val n = minOf(out.size, pcm.size - pos)
         System.arraycopy(pcm, pos, out, 0, n)

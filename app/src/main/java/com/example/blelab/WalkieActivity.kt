@@ -74,7 +74,7 @@ class WalkieActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WalkieCore.init(this)
-        channel = rx.currentChannel
+        channel = rx.currentChannel.coerceIn(0, WalkieProtocol.MAX_CHANNEL)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = LinearLayout(this).apply {
@@ -130,6 +130,22 @@ class WalkieActivity : Activity() {
         }
 
         listenButton = button("Start listening") { toggleListening() }
+
+        val qualitySpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@WalkieActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                WalkieProtocol.MODE_LABELS.map { "Send quality: $it" }
+            )
+            setSelection(WalkieCore.qualityIndex)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    WalkieCore.qualityIndex = pos
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
 
         val jitterSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -217,6 +233,7 @@ class WalkieActivity : Activity() {
         root.addView(row(minus, channelView, plus))
         root.addView(pttButton)
         root.addView(lockButton)
+        root.addView(qualitySpinner)
         root.addView(listenButton)
         root.addView(jitterSpinner)
         root.addView(fillBox)
@@ -373,6 +390,7 @@ class WalkieActivity : Activity() {
     private fun beginTx(mode: Int, src: FrameSource?): Boolean {
         if (!ready()) return false
         rx.muted = true
+        tx.modeIndex = WalkieCore.qualityIndex
         val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
         if (ok) txMode = mode else rx.muted = false
         updateTxButtons()
@@ -443,7 +461,8 @@ class WalkieActivity : Activity() {
             "received packets: ${rx.received}\n" +
             "missed (est.):    ${rx.lostEstimate}\n" +
             "repeats dropped:  ${rx.repeats}\n" +
-            "last signal:      ${rx.lastRssi} dBm"
+            "last signal:      ${rx.lastRssi} dBm\n" +
+            "receiving mode:  ${WalkieProtocol.MODES[rx.lastMode]}"
         logView.text = WalkieCore.logText()
     }
 
