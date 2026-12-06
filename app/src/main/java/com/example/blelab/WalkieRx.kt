@@ -35,6 +35,10 @@ internal class WalkieRx(
     private val say: (String) -> Unit,
     private val onState: (String) -> Unit
 ) {
+    private companion object {
+        const val BEEP_LEVEL = 2000 // roger beep amplitude (was 7000, too loud)
+    }
+
     var currentChannel = 1
 
     @Volatile
@@ -269,7 +273,7 @@ internal class WalkieRx(
         for (i in out.indices) {
             val f = if (i < 8 * 70) 1400.0 else 1000.0
             val fade = minOf(1.0, minOf(i, out.size - i) / 40.0)
-            out[i] = (sin(2 * PI * f * i / 8000.0) * 7000 * fade).toInt().toShort()
+            out[i] = (sin(2 * PI * f * i / 8000.0) * BEEP_LEVEL * fade).toInt().toShort()
         }
         return out
     }

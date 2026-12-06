@@ -3,16 +3,12 @@ package com.example.blelab
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
-import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -34,9 +30,6 @@ import android.widget.TextView
 class WalkieActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val adapter: BluetoothAdapter by lazy {
-        (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
-    }
 
     private lateinit var statusView: TextView
     private lateinit var channelView: TextView
@@ -46,16 +39,13 @@ class WalkieActivity : Activity() {
     private lateinit var listenButton: Button
 
     private var channel = 1
-    private var rxState = "not listening"
     private val jitterChoices = listOf(0, 100, 200, 300, 400)
-    private val logLines = ArrayDeque<String>()
 
-    private val rx by lazy {
-        WalkieRx(adapter, handler, this::say) { s -> rxState = s }
-    }
+    // the receiver lives in WalkieCore so it can keep listening when this screen is gone
+    private val rx: WalkieRx get() = WalkieCore.rx
 
     private val tx by lazy {
-        WalkieTx(adapter, handler, this::say) {
+        WalkieTx(WalkieCore.adapter, handler, this::say) {
             rx.muted = false
             pttButton.text = "HOLD TO TALK"
         }
@@ -72,6 +62,8 @@ class WalkieActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WalkieCore.init(this)
+        channel = rx.currentChannel
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = LinearLayout(this).apply {
@@ -123,7 +115,7 @@ class WalkieActivity : Activity() {
             }
         }
 
-        listenButton = button("Stop listening") { toggleListening() }
+        listenButton = button("Start listening") { toggleListening() }
 
         val jitterSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -131,7 +123,7 @@ class WalkieActivity : Activity() {
                 android.R.layout.simple_spinner_dropdown_item,
                 jitterChoices.map { "$it ms start delay" }
             )
-            setSelection(2)
+            setSelection(jitterChoices.indexOf(rx.jitterMs).coerceAtLeast(0))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                     rx.jitterMs = jitterChoices[pos]
@@ -142,7 +134,22 @@ class WalkieActivity : Activity() {
         }
         val fillBox = CheckBox(this).apply {
             text = "fill dropouts with the previous audio (instead of silence)"
+            isChecked = rx.fillWithPrevious
             setOnCheckedChangeListener { _, checked -> rx.fillWithPrevious = checked }
+        }
+        val bgBox = CheckBox(this).apply {
+            text = "keep listening in the background (screen off; shows a notification)"
+            isChecked = WalkieCore.backgroundListening
+            setOnCheckedChangeListener { _, checked ->
+                WalkieCore.backgroundListening = checked
+                if (checked && Build.VERSION.SDK_INT >= 33 &&
+                    this@WalkieActivity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    this@WalkieActivity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                }
+                WalkieCore.syncService(this@WalkieActivity)
+            }
         }
 
         statsView = TextView(this).apply {
@@ -161,6 +168,7 @@ class WalkieActivity : Activity() {
         root.addView(listenButton)
         root.addView(jitterSpinner)
         root.addView(fillBox)
+        root.addView(bgBox)
         root.addView(TextView(this).apply { text = "\n-- stats --" })
         root.addView(statsView)
         root.addView(TextView(this).apply { text = "\n-- log --" })
@@ -172,7 +180,7 @@ class WalkieActivity : Activity() {
         if (!Codec2Native.available) {
             say("Codec 2 is not in this build, so the walkie-talkie cannot run. See the BLE Lab app.")
         } else if (hasPerms()) {
-            startListening()
+            if (rx.isListening) listenButton.text = "Stop listening" else startListening()
         } else {
             requestPerms()
         }
@@ -180,14 +188,18 @@ class WalkieActivity : Activity() {
 
     override fun onDestroy() {
         tx.stop()
-        rx.stop()
-        handler.removeCallbacksAndMessages(null)
+        // keep listening only if the user asked for background listening
+        if (!(WalkieCore.backgroundListening && rx.isListening)) {
+            rx.stop()
+            WalkieCore.syncService(this)
+        }
+        handler.removeCallbacks(ui) // leave the transmitter's tail-stop message to finish
         super.onDestroy()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        if (hasPerms() && Codec2Native.available) startListening()
+        if (code == 1 && hasPerms() && Codec2Native.available) startListening()
     }
 
     // ------------------------------------------------------------ permissions
@@ -235,13 +247,17 @@ class WalkieActivity : Activity() {
     private fun startListening() {
         if (!ready()) return
         rx.currentChannel = channel
-        if (rx.start()) listenButton.text = "Stop listening"
+        if (rx.start()) {
+            listenButton.text = "Stop listening"
+            WalkieCore.syncService(this)
+        }
     }
 
     private fun toggleListening() {
         if (rx.isListening) {
             rx.stop()
             listenButton.text = "Start listening"
+            WalkieCore.syncService(this)
         } else {
             startListening()
         }
@@ -251,6 +267,7 @@ class WalkieActivity : Activity() {
         channel = (channel + delta).coerceIn(0, WalkieProtocol.MAX_CHANNEL)
         updateChannelLabel()
         rx.setChannel(channel)
+        WalkieCore.syncService(this) // refreshes the notification text
     }
 
     private fun updateChannelLabel() {
@@ -274,20 +291,14 @@ class WalkieActivity : Activity() {
     // ------------------------------------------------------------ status
 
     private fun refreshUi() {
-        statusView.text = if (tx.isTalking()) "TRANSMITTING on channel $channel" else rxState
+        statusView.text = if (tx.isTalking()) "TRANSMITTING on channel $channel" else WalkieCore.rxState
         statsView.text = "sent packets:     ${tx.packetsSent}\n" +
             "received packets: ${rx.received}\n" +
             "missed (est.):    ${rx.lostEstimate}\n" +
             "repeats dropped:  ${rx.repeats}\n" +
             "last signal:      ${rx.lastRssi} dBm"
+        logView.text = WalkieCore.logText()
     }
 
-    private fun say(msg: String) {
-        handler.post {
-            val t = SystemClock.elapsedRealtime() / 1000 % 10000
-            logLines.addLast("[$t] $msg")
-            while (logLines.size > 12) logLines.removeFirst()
-            logView.text = logLines.joinToString("\n")
-        }
-    }
+    private fun say(msg: String) = WalkieCore.say(msg)
 }
