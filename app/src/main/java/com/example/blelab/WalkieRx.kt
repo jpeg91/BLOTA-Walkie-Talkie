@@ -25,6 +25,8 @@ import kotlin.math.sin
  *  - Missing packets (a gap in the sequence numbers) become silence, or a quieter repeat of the last
  *    packet, so speech timing stays natural.
  *  - The first packet of a transmission is held for [jitterMs] before playback starts.
+ *  - A packet that arrives ahead of one that is still missing waits up to [holdMs] for it, so packets
+ *    that come out of order (common when sets take turns) are played in order instead of being dropped.
  *  - A packet with the end-of-transmission flag ends the transmission with a short roger beep; if it
  *    is lost, silence for 1.5 s ends it instead.
  */
@@ -47,6 +49,10 @@ internal class WalkieRx(
     @Volatile
     var fillWithPrevious = false
 
+    /** How long a packet waits for an earlier missing one, in ms; 0 = no reordering. */
+    @Volatile
+    var holdMs = 100
+
     private val startMarker = ShortArray(0) // compared by identity
     private val endMarker = ShortArray(0)
     private val queue = LinkedBlockingQueue<ShortArray>()
@@ -59,6 +65,8 @@ internal class WalkieRx(
             if (value) {
                 queue.clear()
                 active = false
+                held.clear()
+                handler.removeCallbacks(flushRunnable)
             }
         }
 
@@ -67,6 +75,14 @@ internal class WalkieRx(
     var lostEstimate = 0
         private set
     var repeats = 0
+        private set
+
+    /** Times a late packet turned up in time and the packets waiting behind it played in order. */
+    var reordered = 0
+        private set
+
+    /** Packets that arrived after we had already played on without them. */
+    var tooLate = 0
         private set
     var lastRssi = 0
         private set
@@ -83,6 +99,11 @@ internal class WalkieRx(
     private var playThread: Thread? = null
 
     // transmission state, main thread only
+    private class Held(val d: ByteArray, val arrivedMs: Long)
+
+    private val held = HashMap<Int, Held>() // early packets waiting for a missing earlier one, by seq
+    private val seen = BooleanArray(256) // sequence numbers played in the last 128 positions
+    private val flushRunnable = Runnable { flushHeld() }
     private var active = false
     private var lastSeq = 0
     private var lastPacketMs = 0L
@@ -145,6 +166,8 @@ internal class WalkieRx(
         playThread = null
         queue.clear()
         active = false
+        held.clear()
+        handler.removeCallbacks(flushRunnable)
         codecs.values.forEach { it.release() }
         codecs.clear()
         onState("not listening")
@@ -162,6 +185,8 @@ internal class WalkieRx(
         }
         queue.clear()
         active = false
+        held.clear()
+        handler.removeCallbacks(flushRunnable)
         onState("listening on channel $currentChannel")
     }
 
@@ -194,26 +219,92 @@ internal class WalkieRx(
         val d = r.scanRecord?.getManufacturerSpecificData(MFR_ID) ?: return
         if (d.size < WalkieProtocol.PACKET_BYTES) return
         if (WalkieProtocol.channelOf(d[0]) != currentChannel) return
+        val now = SystemClock.elapsedRealtime()
+        lastRssi = r.rssi
+
+        if (holdMs <= 0 || !active) {
+            process(d, now) // no reordering, or the first packet of a transmission
+            return
+        }
+        val seq = d[1].toInt() and 0xFF
+        val ahead = (seq - (lastSeq + 1)) and 0xFF // 0 = exactly the packet we are waiting for
+        when {
+            ahead == 0 -> {
+                if (held.isNotEmpty()) reordered++ // the missing packet turned up; the ones behind it can play
+                process(d, now)
+                drainConsecutive(now)
+                scheduleFlush(now)
+            }
+            ahead < 128 -> { // ahead of a missing packet: wait for it
+                if (held.containsKey(seq)) {
+                    repeats++
+                } else {
+                    held[seq] = Held(d, now)
+                    scheduleFlush(now)
+                }
+            }
+            else -> noteOld(seq)
+        }
+    }
+
+    /** Plays packets that were waiting, as long as each is the one that comes next. */
+    private fun drainConsecutive(now: Long) {
+        while (active) {
+            val next = (lastSeq + 1) and 0xFF
+            val h = held.remove(next) ?: break
+            process(h.d, now)
+        }
+    }
+
+    private fun scheduleFlush(now: Long) {
+        handler.removeCallbacks(flushRunnable)
+        if (held.isEmpty()) return
+        val oldest = held.values.minOf { it.arrivedMs }
+        handler.postDelayed(flushRunnable, maxOf(1L, holdMs - (now - oldest)))
+    }
+
+    /** The wait is over: give up on the missing packet(s) and play on from the earliest packet we hold. */
+    private fun flushHeld() {
+        val now = SystemClock.elapsedRealtime()
+        while (active && held.isNotEmpty()) {
+            val oldest = held.values.minOf { it.arrivedMs }
+            if (now - oldest < holdMs) break
+            val base = (lastSeq + 1) and 0xFF
+            val seq = held.keys.minByOrNull { (it - base) and 0xFF } ?: break
+            val h = held.remove(seq) ?: break
+            process(h.d, now) // fills the gap in front of it
+            drainConsecutive(now)
+        }
+        scheduleFlush(now)
+    }
+
+    /** A packet behind the one we are up to: either a repeat, or one we already played on without. */
+    private fun noteOld(seq: Int) {
+        if (seen[seq]) repeats++ else tooLate++
+    }
+
+    private fun process(d: ByteArray, now: Long) {
         val seq = d[1].toInt() and 0xFF
         val eot = WalkieProtocol.isEot(d[0])
         val mode = WalkieProtocol.modeOf(d[0])
-        val now = SystemClock.elapsedRealtime()
-        lastRssi = r.rssi
 
         var missing = 0
         if (active) {
             val diff = (seq - lastSeq) and 0xFF
             if (diff == 0 || diff >= 128) { // repeat of a packet we already have, or an old one
-                repeats++
+                noteOld(seq)
                 return
             }
             missing = diff - 1
         } else {
-            // a repeat of the packet that ended the last transmission must not start a new one
-            if (seq == endedSeq && now - endedMs < 2000) return
+            // packets of the transmission that just ended (repeats, or older ones still on the air) must
+            // not start a new one; the next real transmission carries on from the next sequence number
+            if (endedSeq >= 0 && now - endedMs < 2000 && ((endedSeq - seq) and 0xFF) < 128) return
             queue.clear()
             queue.offer(startMarker)
             lastPcm = null
+            held.clear()
+            java.util.Arrays.fill(seen, false)
         }
 
         if (missing > 0) {
@@ -227,6 +318,8 @@ internal class WalkieRx(
         lastPcm = pcm
         received++
         lastSeq = seq
+        seen[seq] = true
+        seen[(seq + 128) and 0xFF] = false
         lastPacketMs = now
         if (!active) {
             active = true
@@ -241,6 +334,8 @@ internal class WalkieRx(
 
     private fun finish(seq: Int) {
         active = false
+        held.clear()
+        handler.removeCallbacks(flushRunnable)
         endedSeq = seq
         endedMs = SystemClock.elapsedRealtime()
         onState("listening on channel $currentChannel")

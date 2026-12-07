@@ -163,6 +163,22 @@ class WalkieActivity : Activity() {
             }
         }
 
+        val holdSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@WalkieActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                WalkieCore.REORDER_CHOICES.map { if (it == 0) "Reorder hold: off" else "Reorder hold: $it ms" }
+            )
+            setSelection(WalkieCore.REORDER_CHOICES.indexOf(WalkieCore.reorderHoldMs).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    WalkieCore.reorderHoldMs = WalkieCore.REORDER_CHOICES[pos]
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+
         val jitterSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@WalkieActivity,
@@ -253,6 +269,7 @@ class WalkieActivity : Activity() {
         root.addView(setsSpinner)
         root.addView(listenButton)
         root.addView(jitterSpinner)
+        root.addView(holdSpinner)
         root.addView(fillBox)
         root.addView(bgBox)
         root.addView(wakeBox)
@@ -480,6 +497,8 @@ class WalkieActivity : Activity() {
             "received packets: ${rx.received}\n" +
             "missed (est.):    ${rx.lostEstimate}\n" +
             "repeats dropped:  ${rx.repeats}\n" +
+            "reordered (saved): ${rx.reordered}\n" +
+            "too late (lost):  ${rx.tooLate}\n" +
             "last signal:      ${rx.lastRssi} dBm\n" +
             "receiving mode:  ${WalkieProtocol.MODES[rx.lastMode]}"
         logView.text = WalkieCore.logText()

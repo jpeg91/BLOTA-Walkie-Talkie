@@ -29,7 +29,10 @@ internal object WalkieCore {
         get() = (appContext!!.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
 
     val rx: WalkieRx by lazy {
-        WalkieRx(adapter, handler, { m -> say(m) }) { s -> rxState = s }.also { it.beepLevel = beepAmplitude(beepPercent) }
+        WalkieRx(adapter, handler, { m -> say(m) }) { s -> rxState = s }.also {
+            it.beepLevel = beepAmplitude(beepPercent)
+            it.holdMs = reorderHoldMs
+        }
     }
 
     private fun prefs() = appContext!!.getSharedPreferences("walkie", Context.MODE_PRIVATE)
@@ -74,6 +77,16 @@ internal object WalkieCore {
     val setsCount: Int get() = SETS_COUNT[setsChoice]
 
     val setsInterleaved: Boolean get() = setsChoice >= 3
+
+    /** How long the receiver waits for a missing earlier packet before playing on (ms, 0 = off). */
+    var reorderHoldMs: Int
+        get() = prefs().getInt("reorder_ms", 100)
+        set(v) {
+            prefs().edit().putInt("reorder_ms", v).apply()
+            rx.holdMs = v
+        }
+
+    val REORDER_CHOICES = listOf(0, 100, 150, 200, 250)
 
     /** Roger beep volume slider, 0 (silent) to 100. */
     var beepPercent: Int
