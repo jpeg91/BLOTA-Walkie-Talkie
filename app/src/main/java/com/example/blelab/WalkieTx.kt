@@ -108,6 +108,10 @@ internal class WalkieTx(
     @Volatile
     var parallelSets = 1
 
+    /** With several sets: true = sets take turns carrying packets; false = every set carries each packet. */
+    @Volatile
+    var interleave = false
+
     var packetsSent = 0
         private set
 
@@ -208,11 +212,18 @@ internal class WalkieTx(
                     say("parallel sets not supported on this phone, using 1")
                     n = 1
                 }
-                say("sending: ${WalkieProtocol.MODES[lastModeSent]}, $n set(s)")
-                // several sets carrying the same packet, started a fraction of the 100 ms interval apart
-                val nt: Tx = if (n > 1) MultiTx(handler, List(n) { one() }, 100L / n) else one()
+                val taking = n > 1 && interleave
+                say("sending: ${WalkieProtocol.MODES[lastModeSent]}, $n set(s)" + if (taking) ", interleaved" else "")
+                // sets are started a fraction of the 100 ms interval apart so their transmissions interleave
+                val nt: Tx = when {
+                    n <= 1 -> one()
+                    taking -> InterleaveTx(handler, List(n) { one() }, 100L / n)
+                    else -> MultiTx(handler, List(n) { one() }, 100L / n)
+                }
                 tx = nt
                 nt.start(d)
+            } else if (last && cur is InterleaveTx) {
+                cur.updateFinal(d)
             } else {
                 cur.update(d)
             }

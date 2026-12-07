@@ -151,16 +151,12 @@ class WalkieActivity : Activity() {
             adapter = ArrayAdapter(
                 this@WalkieActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                listOf(
-                    "Parallel sets: 1 (normal)",
-                    "Parallel sets: 2 (each packet sent twice, staggered)",
-                    "Parallel sets: 3 (each packet sent three times, staggered)"
-                )
+                WalkieCore.SETS_LABELS
             )
-            setSelection(WalkieCore.parallelSets - 1)
+            setSelection(WalkieCore.setsChoice)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.parallelSets = pos + 1
+                    WalkieCore.setsChoice = pos
                 }
 
                 override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -412,7 +408,8 @@ class WalkieActivity : Activity() {
         if (!ready()) return false
         rx.muted = true
         tx.modeIndex = WalkieCore.qualityIndex
-        tx.parallelSets = WalkieCore.parallelSets
+        tx.parallelSets = WalkieCore.setsCount
+        tx.interleave = WalkieCore.setsInterleaved
         val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
         if (ok) txMode = mode else rx.muted = false
         updateTxButtons()

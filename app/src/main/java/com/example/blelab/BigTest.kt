@@ -26,7 +26,7 @@ import java.util.Random
 //   test packet   : [0]=channel(1) [1]=seq [2]=1 [3]=runId [4]=step [5]=schedule version, rest filler
 //   report chunk  : [0]=channel(1) [1]=seq [2]=2 [3]=runId [4]=chunk index [5]=chunk count, then data
 
-internal const val BT_VERSION = 3
+internal const val BT_VERSION = 4
 private const val T_TEST = 1
 private const val T_REPORT = 2
 private const val REPORT_SECONDS = 30
@@ -49,7 +49,8 @@ private class Step(
     val coded: Boolean,
     val durationSec: Int,
     val probe: Boolean = false,
-    val sets: Int = 1 // parallel advertising sets carrying the same payload
+    val sets: Int = 1, // parallel advertising sets
+    val interleave: Boolean = false // false: every set carries the same payload; true: sets take turns
 )
 
 // Keep seq below 256 inside a step: durationSec * 1000 / intervalMs must stay under 256.
@@ -73,6 +74,17 @@ private val BIG_STEPS: List<Step> = listOf(
     Step("2 parallel legacy sets, 80ms", 1, 80, 27, false, 20, sets = 2),
     Step("3 parallel legacy sets, 160ms", 1, 160, 27, false, 20, sets = 3),
     Step("3 parallel legacy sets, 80ms", 1, 80, 27, false, 20, sets = 3),
+    // sets taking turns (each carries every Nth packet) at the walkie-talkie packet rates
+    Step("2 interleaved legacy sets, 160ms", 1, 160, 27, false, 20, sets = 2, interleave = true),
+    Step("3 interleaved legacy sets, 160ms", 1, 160, 27, false, 20, sets = 3, interleave = true),
+    Step("2 interleaved legacy sets, 80ms", 1, 80, 27, false, 20, sets = 2, interleave = true),
+    Step("3 interleaved legacy sets, 80ms", 1, 80, 27, false, 20, sets = 3, interleave = true),
+    // 120 ms is the walkie-talkie 1600 rate
+    Step("legacy set 120ms (walkie 1600 rate)", 1, 120, 27, false, 20),
+    Step("2 parallel legacy sets, 120ms", 1, 120, 27, false, 20, sets = 2),
+    Step("3 parallel legacy sets, 120ms", 1, 120, 27, false, 20, sets = 3),
+    Step("2 interleaved legacy sets, 120ms", 1, 120, 27, false, 20, sets = 2, interleave = true),
+    Step("3 interleaved legacy sets, 120ms", 1, 120, 27, false, 20, sets = 3, interleave = true),
     Step("extended set 200ms 100B", 0, 200, 100, false, 20),
     Step("extended coded PHY 200ms 100B", 0, 200, 100, true, 20),
     Step("legacy set 200ms (repeat of first step)", 1, 200, 27, false, 20)
@@ -270,7 +282,8 @@ internal class BigTest(
             else -> RestartTx(advr, say)
         }
         if (st.sets <= 1) return one()
-        return MultiTx(handler, List(st.sets) { one() }, 100L / st.sets)
+        val parts = List(st.sets) { one() }
+        return if (st.interleave) InterleaveTx(handler, parts, 100L / st.sets) else MultiTx(handler, parts, 100L / st.sets)
     }
 
     private fun buildTest(st: Step): AdvertiseData {

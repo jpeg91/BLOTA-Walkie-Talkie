@@ -55,12 +55,25 @@ internal object WalkieCore {
             prefs().edit().putInt("quality", v).apply()
         }
 
-    /** How many parallel advertising sets carry each packet when we transmit (1-3). */
-    var parallelSets: Int
-        get() = prefs().getInt("sets", 1).coerceIn(1, 3)
+    /** Index into SETS_LABELS: how packets are spread over advertising sets when we transmit. */
+    var setsChoice: Int
+        get() = prefs().getInt("sets_choice", 0).coerceIn(0, SETS_LABELS.size - 1)
         set(v) {
-            prefs().edit().putInt("sets", v).apply()
+            prefs().edit().putInt("sets_choice", v).apply()
         }
+
+    val SETS_LABELS = listOf(
+        "Parallel sets: 1 (normal)",
+        "Parallel sets: 2, every set sends each packet (redundant)",
+        "Parallel sets: 3, every set sends each packet (redundant)",
+        "Parallel sets: 2, interleaved (each set sends every other packet)",
+        "Parallel sets: 3, interleaved (each set sends every third packet)"
+    )
+    private val SETS_COUNT = intArrayOf(1, 2, 3, 2, 3)
+
+    val setsCount: Int get() = SETS_COUNT[setsChoice]
+
+    val setsInterleaved: Boolean get() = setsChoice >= 3
 
     /** Roger beep volume slider, 0 (silent) to 100. */
     var beepPercent: Int
