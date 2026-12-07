@@ -62,7 +62,8 @@ The original design PDF in the Claude project is exploratory and partly out of d
 
 1. **Reorder hold** (`WalkieRx.kt`, `WalkieCore.kt`, `WalkieActivity.kt`; zip `reorder-hold.zip`): the owner noticed interleaved sets sounded choppier than other modes even though they won the lab tests. The likely cause is late packets being dropped as stale. The new receiver setting waits up to 100 ms (default) for a missing packet. New stats lines: "reordered (saved)" and "too late (lost)". Also fixes a bug where older packets still on the air after the end packet could start a phantom transmission (packets behind the ended sequence number are ignored for 2 s).
 2. **Big Test schedule v5** (`BigTest.kt`, single file): steps are now 10 s instead of 20 s (numbers settled by halfway), the pause between steps is 1.5 s, the report carousel is 20 s; a full run is about 7 minutes. The receiver report has a new line per step: **"walkie loss, reorder hold 0/100/150/200/250 ms (0 = off)"**, computed by replaying every arrival through the same reorder logic as `WalkieRx`. No new test steps were needed.
-3. The owner said he would put both in and hoped for no issues. **Ask for the CI result first.** If it fails, ask for the failing step's `error:` lines.
+3. **Audio quality set** (`TimeStretch.kt` new; `WalkieRx.kt`, `WalkieTx.kt`, `WalkieCore.kt`, `WalkieActivity.kt`; zip `audio-quality.zip`), all behind settings that default to off, so default behaviour is unchanged: (a) **mic clean-up** checkboxes (platform noise suppression, automatic gain control, 120 Hz high-pass in software); (b) **smarter playback**: start delay choice "auto (adapts)" (grows 60 ms after a transmission with an audio underrun, shrinks 10 ms after a clean one, range 100-400 ms; needs API 24+ to measure underruns) and a **smooth timing** checkbox that adds or removes one or two pitch periods per packet to keep the playback cushion near the start delay; (c) **replay last transmission** button (last heard transmission kept in memory, max 2 min). New stats lines: start delay now, underruns, stretched/squeezed. Not compiled or run by Claude.
+4. The owner said he would put the first two in and hoped for no issues. **Ask for the CI result first.** If it fails, ask for the failing step's `error:` lines.
 
 **Not yet tested at all:**
 
@@ -128,7 +129,8 @@ Test phones: **Sony I3113** (Android 16, arm64; LineageOS; the owner calls it th
 | `WalkieCore.kt` | Process-wide holder of the receiver (`WalkieRx`), settings in SharedPreferences, shared log, service start/stop, the loaded audio file. |
 | `ListenService.kt` | Foreground service (type `connectedDevice`) with notification and optional CPU wake lock; keeps the process alive while listening in the background. |
 | `WalkieTx.kt` | `FrameSource`, `MicReader`, and the transmitter (capture thread, Codec 2 in the chosen mode, packets, advertising via one set, `MultiTx` or `InterleaveTx`, end flag and tail). |
-| `WalkieRx.kt` | Receiver: scanner with channel filter, de-dupe window, reorder hold, gap fill (max 3 packets), one decoder per mode, playback thread with start delay, roger beep, 1.5 s watchdog. |
+| `WalkieRx.kt` | Receiver: scanner with channel filter, de-dupe window, reorder hold, gap fill (max 3 packets), one decoder per mode, playback thread with fixed or auto start delay, optional smooth timing, replay of the last transmission, roger beep, 1.5 s watchdog. |
+| `TimeStretch.kt` | Pitch-period add/remove with cross-fade (used by smooth timing). |
 | `WalkieProtocol.kt` | Packet format v2 constants and helpers; mode names and labels. |
 | `InterleaveTx.kt` | Sets that take turns carrying packets; final packet goes on all sets. |
 | `AudioImport.kt` | Decodes any Android-supported audio file to 8 kHz mono; `PcmFileSource` feeds it to the transmitter in real time. |
