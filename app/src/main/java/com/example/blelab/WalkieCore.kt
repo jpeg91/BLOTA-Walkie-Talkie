@@ -146,7 +146,20 @@ internal object WalkieCore {
     var loadedName: String = ""
 
     @Volatile
+    var loadedUri: android.net.Uri? = null
+
+    @Volatile
     var loopFile = false
+
+    /**
+     * Prepare imported files for the speech codec (proper low-pass before resampling, high-pass,
+     * level matching, soft limiter). Takes effect when a file is decoded; changing it re-decodes the loaded file.
+     */
+    var enhanceFile: Boolean
+        get() = prefs().getBoolean("enhance_file", false)
+        set(v) {
+            prefs().edit().putBoolean("enhance_file", v).apply()
+        }
 
     /** Runs the foreground service exactly while we are listening with background listening on. */
     fun syncService(context: Context) {

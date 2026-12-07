@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -266,6 +267,15 @@ class WalkieActivity : Activity() {
         val pickButton = button("Choose audio file...") { pickAudio() }
         fileLabel = TextView(this).apply { text = fileLabelText() }
         fileButton = button("Broadcast file") { toggleFile() }
+        val enhanceBox = CheckBox(this).apply {
+            text = "improve file audio (clean resampling, level matching)"
+            isChecked = WalkieCore.enhanceFile
+            setOnCheckedChangeListener { _, checked ->
+                WalkieCore.enhanceFile = checked
+                val u = WalkieCore.loadedUri
+                if (u != null && !tx.isTalking()) loadFile(u) // re-decode the loaded file the new way
+            }
+        }
         val loopToggle = ToggleButton(this).apply {
             textOn = "Loop: ON"
             textOff = "Loop: OFF"
@@ -307,6 +317,7 @@ class WalkieActivity : Activity() {
         root.addView(pickButton)
         root.addView(fileLabel)
         root.addView(row(fileButton, loopToggle))
+        root.addView(enhanceBox)
         root.addView(TextView(this).apply { text = "\n" })
         root.addView(testBedButton)
         root.addView(TextView(this).apply { text = "\n-- stats --" })
@@ -339,17 +350,23 @@ class WalkieActivity : Activity() {
         super.onActivityResult(code, result, data)
         val uri = data?.data
         if (code != REQ_AUDIO || result != RESULT_OK || uri == null) return
+        loadFile(uri)
+    }
+
+    private fun loadFile(uri: Uri) {
         val app = applicationContext
+        val enhance = WalkieCore.enhanceFile
         fileLabel.text = "decoding..."
         Thread {
             try {
                 val name = AudioImport.displayName(app, uri)
-                val pcm = AudioImport.decode(app, uri)
+                val pcm = AudioImport.decode(app, uri, enhance)
                 handler.post {
                     WalkieCore.loadedPcm = pcm
                     WalkieCore.loadedName = name
+                    WalkieCore.loadedUri = uri
                     fileLabel.text = fileLabelText()
-                    say("loaded $name: ${pcm.size / 8000} s at 8 kHz mono")
+                    say("loaded $name: ${pcm.size / 8000} s at 8 kHz mono" + if (enhance) " (improved)" else "")
                 }
             } catch (e: Throwable) {
                 handler.post {
