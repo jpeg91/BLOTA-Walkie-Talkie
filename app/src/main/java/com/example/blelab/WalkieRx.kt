@@ -7,6 +7,8 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
@@ -35,6 +37,10 @@ import kotlin.math.sin
  *  - Smooth timing: when little audio is buffered the next packet is slowed by a pitch period or two
  *    to rebuild the cushion; when a lot is buffered it is sped up (see [TimeStretch]).
  *  - The last transmission is kept in memory and can be played again with [replay].
+ *  - Channel busy: [isReceiving] is true while someone is talking; [speakerActive] while our own speaker is
+ *    playing (the hands-free mode must not hear that).
+ *  - Signal strength: a smoothed reading ([signalDbm]) and a summary of each transmission's strength and loss.
+ *  - Audio focus: other apps' audio is ducked or paused while a transmission plays (see [focusMode]).
  */
 @SuppressLint("MissingPermission")
 internal class WalkieRx(
@@ -95,6 +101,37 @@ internal class WalkieRx(
     @Volatile
     var isReplaying = false
         private set
+
+    /** 0 = leave other audio alone, 1 = duck it while a transmission plays, 2 = pause it. */
+    @Volatile
+    var focusMode = 0
+
+    /** Needed for audio focus; set by WalkieCore. */
+    @Volatile
+    var audioManager: AudioManager? = null
+
+    /** Smoothed signal strength in dBm (0 = nothing heard yet) and when the last packet arrived. */
+    @Volatile
+    var signalDbm = 0
+        private set
+
+    @Volatile
+    var lastRssiMs = 0L
+        private set
+
+    /** One line about the last heard transmission: packets, missed, signal strength. */
+    @Volatile
+    var lastTxSummary = ""
+        private set
+
+    /** True while someone is transmitting on our channel and we are receiving them. */
+    val isReceiving: Boolean get() = active
+
+    /** True while this phone's speaker is playing (or about to play) received audio or a replay. */
+    val speakerActive: Boolean get() = isReplaying || SystemClock.elapsedRealtime() < speakerUntilMs
+
+    @Volatile
+    private var speakerUntilMs = 0L
     @Volatile
     private var replayThread: Thread? = null
 
@@ -127,6 +164,7 @@ internal class WalkieRx(
             if (value) {
                 stopReplay()
                 clearQueue()
+                abandonFocusNow()
                 active = false
                 held.clear()
                 handler.removeCallbacks(flushRunnable)
@@ -150,6 +188,28 @@ internal class WalkieRx(
     var lastRssi = 0
         private set
 
+    // signal statistics of the transmission being received (main thread only)
+    private var txRssiSum = 0L
+    private var txRssiN = 0
+    private var txRssiMin = 0
+    private var txRssiMax = 0
+    private var txRecv0 = 0
+    private var txLost0 = 0
+
+    private fun addTxRssi(v: Int) {
+        txRssiSum += v
+        txRssiN++
+        if (txRssiN == 1 || v < txRssiMin) txRssiMin = v
+        if (txRssiN == 1 || v > txRssiMax) txRssiMax = v
+    }
+
+    private fun noteRssi(v: Int, now: Long) {
+        val fresh = lastRssiMs == 0L || now - lastRssiMs > 3000 || signalDbm == 0
+        signalDbm = if (fresh) v else Math.round(signalDbm * 0.7 + v * 0.3).toInt()
+        lastRssiMs = now
+        lastRssi = v
+    }
+
     private val codecs = HashMap<Int, Codec2Codec>() // one decoder per mode, made when first needed
     private var scanning = false
 
@@ -167,6 +227,7 @@ internal class WalkieRx(
     private val held = HashMap<Int, Held>() // early packets waiting for a missing earlier one, by seq
     private val seen = BooleanArray(256) // sequence numbers played in the last 128 positions
     private val flushRunnable = Runnable { flushHeld() }
+    @Volatile
     private var active = false
     private var lastSeq = 0
     private var lastPacketMs = 0L
@@ -232,6 +293,7 @@ internal class WalkieRx(
         active = false
         held.clear()
         handler.removeCallbacks(flushRunnable)
+        abandonFocusNow()
         codecs.values.forEach { it.release() }
         codecs.clear()
         onState("not listening")
@@ -284,7 +346,8 @@ internal class WalkieRx(
         if (d.size < WalkieProtocol.PACKET_BYTES) return
         if (WalkieProtocol.channelOf(d[0]) != currentChannel) return
         val now = SystemClock.elapsedRealtime()
-        lastRssi = r.rssi
+        noteRssi(r.rssi, now)
+        if (active) addTxRssi(r.rssi)
 
         if (holdMs <= 0 || !active) {
             process(d, now) // no reordering, or the first packet of a transmission
@@ -366,6 +429,11 @@ internal class WalkieRx(
             if (endedSeq >= 0 && now - endedMs < 2000 && ((endedSeq - seq) and 0xFF) < 128) return
             clearQueue()
             enqueue(startChunk)
+            txRssiSum = 0
+            txRssiN = 0
+            addTxRssi(lastRssi)
+            txRecv0 = received
+            txLost0 = lostEstimate
             lastPcm = null
             held.clear()
             java.util.Arrays.fill(seen, false)
@@ -402,6 +470,16 @@ internal class WalkieRx(
         handler.removeCallbacks(flushRunnable)
         endedSeq = seq
         endedMs = SystemClock.elapsedRealtime()
+        val got = received - txRecv0
+        val missed = lostEstimate - txLost0
+        val pct = if (got + missed > 0) missed * 100 / (got + missed) else 0
+        val sig = if (txRssiN > 0) {
+            ", signal avg ${txRssiSum / txRssiN} ($txRssiMin..$txRssiMax) dBm"
+        } else {
+            ""
+        }
+        lastTxSummary = "$got packets, ~$missed missed ($pct%)$sig"
+        say("radio: $lastTxSummary")
         onState("listening on channel $currentChannel")
     }
 
@@ -518,6 +596,7 @@ internal class WalkieRx(
                     when (chunk.kind) {
                         KIND_START -> {
                             stopReplay()
+                            requestFocus()
                             delayUsed = if (autoDelay) autoDelayMs else jitterMs
                             Thread.sleep(delayUsed.toLong()) // let the next packet arrive before we start
                             baseUnderruns = underruns(track)
@@ -527,6 +606,7 @@ internal class WalkieRx(
                         KIND_END -> {
                             val under = if (baseUnderruns >= 0) underruns(track) - baseUnderruns else -1
                             endOfTransmission(under, speechInTx, delayUsed)
+                            scheduleFocusRelease(cushionMs(track, written) + 400)
                             baseUnderruns = -1
                             speechInTx = 0
                         }
@@ -544,6 +624,7 @@ internal class WalkieRx(
                                 off += n
                                 written += n
                             }
+                            speakerUntilMs = SystemClock.elapsedRealtime() + cushionMs(track, written) + 400
                         }
                     }
                 }
@@ -600,6 +681,71 @@ internal class WalkieRx(
             (if (under >= 0) "$under underruns" else "underruns not measurable") +
             if (autoDelay) ", next delay $autoDelayMs ms" else ""
         handler.post { say(msg) }
+    }
+
+    // ------------------------------------------------------------ audio focus
+
+    private var focusRequest: AudioFocusRequest? = null
+    private var focusHeld = false
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { }
+    private val releaseFocusRunnable = Runnable { abandonFocusNow() }
+
+    @Synchronized
+    private fun requestFocus() {
+        handler.removeCallbacks(releaseFocusRunnable)
+        val am = audioManager ?: return
+        val mode = focusMode
+        if (mode == 0 || focusHeld) return
+        val gain = if (mode == 2) {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+        } else {
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+        }
+        try {
+            val result = if (Build.VERSION.SDK_INT >= 26) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(gain)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build()
+                focusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, gain)
+            }
+            focusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } catch (e: Exception) {
+            focusHeld = false
+        }
+    }
+
+    @Synchronized
+    private fun abandonFocusNow() {
+        handler.removeCallbacks(releaseFocusRunnable)
+        if (!focusHeld) return
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                focusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusListener)
+            }
+        } catch (e: Exception) {
+            // ignore
+        }
+        focusRequest = null
+        focusHeld = false
+    }
+
+    /** Gives focus back once the audio has finished playing. */
+    private fun scheduleFocusRelease(afterMs: Long) {
+        handler.removeCallbacks(releaseFocusRunnable)
+        handler.postDelayed(releaseFocusRunnable, afterMs)
     }
 
     // ------------------------------------------------------------ replay

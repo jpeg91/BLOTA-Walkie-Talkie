@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -34,6 +35,8 @@ internal object WalkieCore {
             it.holdMs = reorderHoldMs
             it.autoDelay = autoDelay
             it.smoothTiming = smoothTiming
+            it.focusMode = focusMode
+            it.audioManager = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         }
     }
 
@@ -117,6 +120,28 @@ internal object WalkieCore {
         set(v) {
             prefs().edit().putBoolean("smooth_timing", v).apply()
             rx.smoothTiming = v
+        }
+
+    /** Refuse to start talking while someone else is being received on the channel. */
+    var talkLockout: Boolean
+        get() = prefs().getBoolean("talk_lockout", false)
+        set(v) {
+            prefs().edit().putBoolean("talk_lockout", v).apply()
+        }
+
+    /** What happens to other apps' audio while a transmission plays: 0 leave alone, 1 duck, 2 pause. */
+    var focusMode: Int
+        get() = prefs().getInt("focus_mode", 0).coerceIn(0, 2)
+        set(v) {
+            prefs().edit().putInt("focus_mode", v).apply()
+            rx.focusMode = v
+        }
+
+    /** Hands-free (VOX) trigger sensitivity: 0 low, 1 medium, 2 high. VOX itself always starts switched off. */
+    var voxSensitivity: Int
+        get() = prefs().getInt("vox_sens", 1).coerceIn(0, 2)
+        set(v) {
+            prefs().edit().putInt("vox_sens", v).apply()
         }
 
     /** Microphone clean-up used when we transmit. */

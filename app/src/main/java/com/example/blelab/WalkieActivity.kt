@@ -5,13 +5,16 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -20,6 +23,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
@@ -45,8 +49,13 @@ class WalkieActivity : Activity() {
     private lateinit var fileButton: Button
     private lateinit var fileLabel: TextView
     private lateinit var replayButton: Button
+    private lateinit var busyView: TextView
+    private lateinit var signalView: TextView
+    private lateinit var signalBar: ProgressBar
+    private lateinit var voxBox: CheckBox
 
     private var channel = 1
+    @Volatile
     private var txMode = M_NONE
     private var resumeListening = false
     private val jitterChoices = listOf(0, 100, 200, 300, 400)
@@ -59,15 +68,26 @@ class WalkieActivity : Activity() {
             if (!tx.isTalking()) {
                 txMode = M_NONE
                 rx.muted = false
+                if (::voxBox.isInitialized && voxBox.isChecked && !vox.isRunning) startVox()
             }
             updateTxButtons()
         }
     }
 
+    // hands-free mode: only ever on after the user ticks the box, and only while this screen is showing
+    private val vox: VoxController by lazy {
+        VoxController(
+            handler,
+            { txMode == M_NONE && !tx.isTalking() && !rx.isReceiving && !rx.speakerActive },
+            { src -> voxTriggered(src) },
+            this::say
+        )
+    }
+
     private val ui = object : Runnable {
         override fun run() {
             refreshUi()
-            handler.postDelayed(this, 500)
+            handler.postDelayed(this, 250)
         }
     }
 
@@ -197,6 +217,73 @@ class WalkieActivity : Activity() {
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
+        busyView = TextView(this).apply {
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setPadding(12, 16, 12, 16)
+            text = "..."
+        }
+        signalBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        signalView = TextView(this).apply { textSize = 13f }
+        val lockoutBox = CheckBox(this).apply {
+            text = "talk lockout: do not start talking while someone else is talking"
+            isChecked = WalkieCore.talkLockout
+            setOnCheckedChangeListener { _, checked -> WalkieCore.talkLockout = checked }
+        }
+        val focusSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@WalkieActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf(
+                    "Other audio: leave alone",
+                    "Other audio: lower while receiving",
+                    "Other audio: pause while receiving"
+                )
+            )
+            setSelection(WalkieCore.focusMode)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    WalkieCore.focusMode = pos
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        voxBox = CheckBox(this).apply {
+            text = "hands-free (VOX): talks when you speak. Starts off each time; works only while this screen is showing"
+            isChecked = false
+            setOnCheckedChangeListener { box, checked ->
+                if (!checked) {
+                    vox.stop()
+                } else if (!ready()) {
+                    box.isChecked = false
+                } else {
+                    say("VOX on: it will transmit whenever it hears you on channel $channel")
+                    if (txMode == M_NONE) startVox()
+                }
+            }
+        }
+        val voxSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@WalkieActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf(
+                    "VOX sensitivity: low (loud voice)",
+                    "VOX sensitivity: medium",
+                    "VOX sensitivity: high (quiet voice)"
+                )
+            )
+            setSelection(WalkieCore.voxSensitivity)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    WalkieCore.voxSensitivity = pos
+                    vox.sensitivity = pos
+                }
+
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
         val fillBox = CheckBox(this).apply {
             text = "fill dropouts with the previous audio (instead of silence)"
             isChecked = rx.fillWithPrevious
@@ -294,6 +381,9 @@ class WalkieActivity : Activity() {
         }
 
         root.addView(statusView)
+        root.addView(busyView)
+        root.addView(signalBar)
+        root.addView(signalView)
         root.addView(TextView(this).apply { text = "\nChannel" })
         root.addView(row(minus, channelView, plus))
         root.addView(pttButton)
@@ -309,6 +399,10 @@ class WalkieActivity : Activity() {
         root.addView(nsBox)
         root.addView(agcBox)
         root.addView(hpBox)
+        root.addView(lockoutBox)
+        root.addView(focusSpinner)
+        root.addView(voxBox)
+        root.addView(voxSpinner)
         root.addView(bgBox)
         root.addView(wakeBox)
         root.addView(beepLabel)
@@ -337,8 +431,14 @@ class WalkieActivity : Activity() {
         }
     }
 
+    override fun onPause() {
+        vox.stop() // the microphone is not available to a screen that is not showing
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        if (voxBox.isChecked && txMode == M_NONE) startVox()
         if (resumeListening) { // coming back from the test bed
             resumeListening = false
             startListening()
@@ -468,6 +568,12 @@ class WalkieActivity : Activity() {
     /** Starts a transmission from the microphone (src == null) or a file; mode says which button owns it. */
     private fun beginTx(mode: Int, src: FrameSource?): Boolean {
         if (!ready()) return false
+        if (WalkieCore.talkLockout && rx.isReceiving) {
+            say("channel busy: wait for the other person to finish")
+            pttButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            return false
+        }
+        if (mode != M_VOX && vox.isRunning) vox.stop() // the transmitter needs the microphone
         rx.muted = true
         tx.modeIndex = WalkieCore.qualityIndex
         tx.parallelSets = WalkieCore.setsCount
@@ -476,9 +582,27 @@ class WalkieActivity : Activity() {
         tx.micAutoGain = WalkieCore.micAutoGain
         tx.micHighPass = WalkieCore.micHighPass
         val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
-        if (ok) txMode = mode else rx.muted = false
+        if (ok) {
+            txMode = mode
+        } else {
+            rx.muted = false
+            if (voxBox.isChecked) startVox()
+        }
         updateTxButtons()
         return ok
+    }
+
+    private fun startVox() {
+        vox.sensitivity = WalkieCore.voxSensitivity
+        vox.noiseSuppress = WalkieCore.micNoiseSuppress
+        vox.autoGain = WalkieCore.micAutoGain
+        vox.highPass = WalkieCore.micHighPass
+        vox.start()
+    }
+
+    /** The hands-free mode heard a voice: start sending it. */
+    private fun voxTriggered(src: VoxSource) {
+        if (txMode != M_NONE || !beginTx(M_VOX, src)) src.finish()
     }
 
     private fun endTx() {
@@ -513,7 +637,12 @@ class WalkieActivity : Activity() {
     }
 
     private fun updateTxButtons() {
-        pttButton.text = if (txMode == M_NONE) "HOLD TO TALK" else "TRANSMITTING"
+        pttButton.text = when {
+            txMode == M_VOX -> "TRANSMITTING (VOX)"
+            txMode != M_NONE -> "TRANSMITTING"
+            WalkieCore.talkLockout && rx.isReceiving -> "CHANNEL BUSY"
+            else -> "HOLD TO TALK"
+        }
         lockButton.text = if (txMode == M_LOCK) "Stop locked talk" else "Lock talk on"
         fileButton.text = if (txMode == M_FILE) "Stop broadcast" else "Broadcast file"
     }
@@ -549,6 +678,8 @@ class WalkieActivity : Activity() {
 
     private fun refreshUi() {
         statusView.text = if (tx.isTalking()) "TRANSMITTING on channel $channel" else WalkieCore.rxState
+        updateBusyAndSignal()
+        updateTxButtons()
         statsView.text = "sent packets:     ${tx.packetsSent}\n" +
             "received packets: ${rx.received}\n" +
             "missed (est.):    ${rx.lostEstimate}\n" +
@@ -556,6 +687,7 @@ class WalkieActivity : Activity() {
             "reordered (saved): ${rx.reordered}\n" +
             "too late (lost):  ${rx.tooLate}\n" +
             "last signal:      ${rx.lastRssi} dBm\n" +
+            (if (voxBox.isChecked) "VOX:              ${vox.describe()}\n" else "") +
             "receiving mode:  ${WalkieProtocol.MODES[rx.lastMode]}\n" +
             "start delay now:  ${if (WalkieCore.autoDelay) "${rx.autoDelayMs} ms (auto)" else "${rx.jitterMs} ms (fixed)"}\n" +
             "underruns:        last ${rx.lastUnderruns}, total ${rx.totalUnderruns}\n" +
@@ -569,6 +701,39 @@ class WalkieActivity : Activity() {
         logView.text = WalkieCore.logText()
     }
 
+    /** Channel busy light and signal-strength meter. */
+    private fun updateBusyAndSignal() {
+        val busy: String
+        val color: Int
+        when {
+            tx.isTalking() -> { busy = "TRANSMITTING"; color = Color.rgb(30, 90, 200) }
+            rx.isReceiving -> { busy = "CHANNEL BUSY: someone is talking"; color = Color.rgb(200, 40, 40) }
+            !rx.isListening -> { busy = "not listening, so busy or clear is unknown"; color = Color.GRAY }
+            else -> { busy = "channel clear"; color = Color.rgb(30, 140, 60) }
+        }
+        busyView.text = busy
+        busyView.setBackgroundColor(color)
+
+        val age = SystemClock.elapsedRealtime() - rx.lastRssiMs
+        var text: String
+        if (rx.lastRssiMs == 0L || age > 3000) {
+            signalBar.progress = 0
+            text = "signal: nothing heard in the last 3 s"
+        } else {
+            val dbm = rx.signalDbm
+            signalBar.progress = ((dbm + 100) * 100 / 60).coerceIn(0, 100)
+            val word = when {
+                dbm >= -60 -> "strong"
+                dbm >= -75 -> "good"
+                dbm >= -85 -> "weak"
+                else -> "very weak"
+            }
+            text = "signal: $dbm dBm ($word)"
+        }
+        if (rx.lastTxSummary.isNotEmpty()) text += "\nlast transmission: ${rx.lastTxSummary}"
+        signalView.text = text
+    }
+
     private fun say(msg: String) = WalkieCore.say(msg)
 
     private companion object {
@@ -576,6 +741,7 @@ class WalkieActivity : Activity() {
         const val M_HOLD = 1
         const val M_LOCK = 2
         const val M_FILE = 3
+        const val M_VOX = 4
         const val REQ_AUDIO = 3
     }
 }
