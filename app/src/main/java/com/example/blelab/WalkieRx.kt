@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.sin
@@ -29,6 +30,11 @@ import kotlin.math.sin
  *    that come out of order (common when sets take turns) are played in order instead of being dropped.
  *  - A packet with the end-of-transmission flag ends the transmission with a short roger beep; if it
  *    is lost, silence for 1.5 s ends it instead.
+ *  - Auto start delay: the delay before playback starts grows after a transmission that ran dry and
+ *    shrinks slowly after clean ones.
+ *  - Smooth timing: when little audio is buffered the next packet is slowed by a pitch period or two
+ *    to rebuild the cushion; when a lot is buffered it is sped up (see [TimeStretch]).
+ *  - The last transmission is kept in memory and can be played again with [replay].
  */
 @SuppressLint("MissingPermission")
 internal class WalkieRx(
@@ -49,13 +55,69 @@ internal class WalkieRx(
     @Volatile
     var fillWithPrevious = false
 
+    /** True = the start delay adapts ([autoDelayMs]); false = the fixed [jitterMs] is used. */
+    @Volatile
+    var autoDelay = false
+
+    /** Current adaptive start delay in ms (100-400). */
+    @Volatile
+    var autoDelayMs = 200
+        private set
+
+    /** Stretch or squeeze speech slightly to keep the playback cushion steady. */
+    @Volatile
+    var smoothTiming = false
+
+    /** Playback ran dry (audio device starved) during the last transmission, and in total; API 24+ only. */
+    @Volatile
+    var lastUnderruns = 0
+        private set
+
+    @Volatile
+    var totalUnderruns = 0
+        private set
+
+    /** Packets slowed down / sped up by smooth timing. */
+    @Volatile
+    var stretchedUp = 0
+        private set
+
+    @Volatile
+    var stretchedDown = 0
+        private set
+
+    /** The last received transmission (8 kHz mono), for replay; null until one has been heard. */
+    @Volatile
+    private var lastTransmission: ShortArray? = null
+    val replaySeconds: Double get() = (lastTransmission?.size ?: 0) / 8000.0
+    val hasReplay: Boolean get() = lastTransmission != null
+
+    @Volatile
+    var isReplaying = false
+        private set
+    @Volatile
+    private var replayThread: Thread? = null
+
     /** How long a packet waits for an earlier missing one, in ms; 0 = no reordering. */
     @Volatile
     var holdMs = 100
 
-    private val startMarker = ShortArray(0) // compared by identity
-    private val endMarker = ShortArray(0)
-    private val queue = LinkedBlockingQueue<ShortArray>()
+    private class Chunk(val pcm: ShortArray, val kind: Int)
+
+    private val startChunk = Chunk(ShortArray(0), KIND_START)
+    private val endChunk = Chunk(ShortArray(0), KIND_END)
+    private val queue = LinkedBlockingQueue<Chunk>()
+    private val queuedSamples = AtomicInteger(0) // audio waiting in the queue, in samples
+
+    private fun enqueue(c: Chunk) {
+        queuedSamples.addAndGet(c.pcm.size)
+        queue.offer(c)
+    }
+
+    private fun clearQueue() {
+        queue.clear()
+        queuedSamples.set(0)
+    }
 
     /** While true (we are transmitting), incoming packets are ignored. */
     @Volatile
@@ -63,7 +125,8 @@ internal class WalkieRx(
         set(value) {
             field = value
             if (value) {
-                queue.clear()
+                stopReplay()
+                clearQueue()
                 active = false
                 held.clear()
                 handler.removeCallbacks(flushRunnable)
@@ -123,7 +186,7 @@ internal class WalkieRx(
         override fun run() {
             if (!scanning) return
             if (active && SystemClock.elapsedRealtime() - lastPacketMs > 1500) {
-                queue.offer(endMarker)
+                enqueue(endChunk)
                 finish(lastSeq)
             }
             handler.postDelayed(this, 300)
@@ -164,7 +227,8 @@ internal class WalkieRx(
         playing = false
         playThread?.interrupt()
         playThread = null
-        queue.clear()
+        stopReplay()
+        clearQueue()
         active = false
         held.clear()
         handler.removeCallbacks(flushRunnable)
@@ -183,7 +247,7 @@ internal class WalkieRx(
             }
             startScan()
         }
-        queue.clear()
+        clearQueue()
         active = false
         held.clear()
         handler.removeCallbacks(flushRunnable)
@@ -300,8 +364,8 @@ internal class WalkieRx(
             // packets of the transmission that just ended (repeats, or older ones still on the air) must
             // not start a new one; the next real transmission carries on from the next sequence number
             if (endedSeq >= 0 && now - endedMs < 2000 && ((endedSeq - seq) and 0xFF) < 128) return
-            queue.clear()
-            queue.offer(startMarker)
+            clearQueue()
+            enqueue(startChunk)
             lastPcm = null
             held.clear()
             java.util.Arrays.fill(seen, false)
@@ -309,12 +373,12 @@ internal class WalkieRx(
 
         if (missing > 0) {
             lostEstimate += missing
-            repeat(minOf(missing, 3)) { queue.offer(gapFill()) }
+            repeat(minOf(missing, 3)) { enqueue(Chunk(gapFill(), KIND_FILL)) }
         }
 
         val pcm = decode(d, mode) ?: return
         lastMode = mode
-        queue.offer(pcm)
+        enqueue(Chunk(pcm, KIND_SPEECH))
         lastPcm = pcm
         received++
         lastSeq = seq
@@ -326,8 +390,8 @@ internal class WalkieRx(
             onState("receiving on channel $currentChannel")
         }
         if (eot) {
-            queue.offer(rogerBeep())
-            queue.offer(endMarker)
+            enqueue(Chunk(rogerBeep(), KIND_BEEP))
+            enqueue(endChunk)
             finish(seq)
         }
     }
@@ -410,6 +474,26 @@ internal class WalkieRx(
 
     // ------------------------------------------------------------ playback
 
+    private fun underruns(t: AudioTrack): Int = if (Build.VERSION.SDK_INT >= 24) t.underrunCount else -1
+
+    /** Audio the phone still has to play: what is in the track's buffer plus what is queued, in ms. */
+    private fun cushionMs(t: AudioTrack, written: Long): Long {
+        val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        val inTrack = (written - head).coerceAtLeast(0)
+        return (inTrack + queuedSamples.get().coerceAtLeast(0)) / 8
+    }
+
+    // recording of the transmission being played, for replay (playback thread only)
+    private var recBuf = ShortArray(8000 * 10)
+    private var recLen = 0
+
+    private fun record(p: ShortArray) {
+        if (recLen + p.size > MAX_REPLAY_SAMPLES) return
+        if (recLen + p.size > recBuf.size) recBuf = recBuf.copyOf(maxOf(recBuf.size * 2, recLen + p.size))
+        System.arraycopy(p, 0, recBuf, recLen, p.size)
+        recLen += p.size
+    }
+
     private fun startPlayback() {
         playing = true
         val t = Thread {
@@ -422,20 +506,45 @@ internal class WalkieRx(
                 AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf, 16000), AudioTrack.MODE_STREAM
             )
+            var written = 0L // samples written to the track
+            var baseUnderruns = -1
+            var speechInTx = 0
+            var delayUsed = 0
             try {
                 track.play()
                 while (playing) {
                     val chunk = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                    if (chunk === startMarker) {
-                        Thread.sleep(jitterMs.toLong()) // let the next packet arrive before we start
-                        continue
-                    }
-                    if (chunk === endMarker) continue
-                    var off = 0
-                    while (off < chunk.size && playing) {
-                        val n = track.write(chunk, off, chunk.size - off)
-                        if (n <= 0) break
-                        off += n
+                    queuedSamples.addAndGet(-chunk.pcm.size)
+                    when (chunk.kind) {
+                        KIND_START -> {
+                            stopReplay()
+                            delayUsed = if (autoDelay) autoDelayMs else jitterMs
+                            Thread.sleep(delayUsed.toLong()) // let the next packet arrive before we start
+                            baseUnderruns = underruns(track)
+                            speechInTx = 0
+                            recLen = 0
+                        }
+                        KIND_END -> {
+                            val under = if (baseUnderruns >= 0) underruns(track) - baseUnderruns else -1
+                            endOfTransmission(under, speechInTx, delayUsed)
+                            baseUnderruns = -1
+                            speechInTx = 0
+                        }
+                        else -> {
+                            var pcm = chunk.pcm
+                            if (chunk.kind != KIND_BEEP) record(pcm)
+                            if (chunk.kind == KIND_SPEECH) {
+                                speechInTx++
+                                if (smoothTiming && speechInTx > 1) pcm = smooth(pcm, cushionMs(track, written), delayUsed)
+                            }
+                            var off = 0
+                            while (off < pcm.size && playing) {
+                                val n = track.write(pcm, off, pcm.size - off)
+                                if (n <= 0) break
+                                off += n
+                                written += n
+                            }
+                        }
                     }
                 }
             } catch (e: InterruptedException) {
@@ -453,5 +562,115 @@ internal class WalkieRx(
         }
         playThread = t
         t.start()
+    }
+
+    /**
+     * Keeps the playback cushion near the start delay: a packet that arrives when little is buffered
+     * is stretched (slows speech by a few percent, so the next packet has longer to arrive); one that
+     * arrives when a lot is buffered is squeezed.
+     */
+    private fun smooth(pcm: ShortArray, cushion: Long, target: Int): ShortArray {
+        return when {
+            target > 0 && cushion < target / 2 -> {
+                stretchedUp++
+                TimeStretch.stretch(pcm, if (cushion < target / 4) 2 else 1, true)
+            }
+            cushion > target + 350 -> {
+                stretchedDown++
+                TimeStretch.stretch(pcm, if (cushion > target + 700) 2 else 1, false)
+            }
+            else -> pcm
+        }
+    }
+
+    /** Playback thread: a transmission has finished playing out. */
+    private fun endOfTransmission(under: Int, speech: Int, delayUsed: Int) {
+        if (speech == 0) return
+        lastUnderruns = under
+        totalUnderruns += maxOf(0, under)
+        if (autoDelay && under >= 0 && delayUsed > 0) {
+            if (under > 0) {
+                autoDelayMs = minOf(AUTO_MAX_MS, autoDelayMs + 60)
+            } else if (speech >= 4) {
+                autoDelayMs = maxOf(AUTO_MIN_MS, autoDelayMs - 10)
+            }
+        }
+        if (recLen >= 4000) lastTransmission = recBuf.copyOf(recLen) // at least half a second
+        val msg = "heard $speech packets, start delay $delayUsed ms, " +
+            (if (under >= 0) "$under underruns" else "underruns not measurable") +
+            if (autoDelay) ", next delay $autoDelayMs ms" else ""
+        handler.post { say(msg) }
+    }
+
+    // ------------------------------------------------------------ replay
+
+    /** Plays the last received transmission again. Returns false if there is none or we are busy. */
+    fun replay(): Boolean {
+        val pcm = lastTransmission ?: return false
+        if (active || muted) return false
+        stopReplay()
+        isReplaying = true
+        val t = Thread {
+            var track: AudioTrack? = null
+            try {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    8000, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                @Suppress("DEPRECATION")
+                val tr = AudioTrack(
+                    AudioManager.STREAM_MUSIC, 8000,
+                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 16000), AudioTrack.MODE_STREAM
+                )
+                track = tr
+                tr.play()
+                var off = 0
+                while (off < pcm.size && replayThread === Thread.currentThread()) {
+                    val n = tr.write(pcm, off, minOf(800, pcm.size - off))
+                    if (n <= 0) break
+                    off += n
+                }
+                // wait for the buffered audio to finish
+                while (replayThread === Thread.currentThread() && (tr.playbackHeadPosition.toLong() and 0xFFFFFFFFL) < pcm.size) {
+                    Thread.sleep(50)
+                }
+            } catch (e: InterruptedException) {
+                // stopReplay() interrupts the thread
+            } catch (e: Exception) {
+                handler.post { say("replay error: ${e.javaClass.simpleName}: ${e.message}") }
+            } finally {
+                try {
+                    track?.pause()
+                    track?.flush()
+                } catch (e: Exception) {
+                    // ignore
+                }
+                track?.release()
+                if (replayThread === Thread.currentThread()) {
+                    isReplaying = false
+                    replayThread = null
+                }
+            }
+        }
+        replayThread = t
+        t.start()
+        return true
+    }
+
+    fun stopReplay() {
+        isReplaying = false
+        replayThread?.interrupt()
+        replayThread = null
+    }
+
+    private companion object {
+        const val KIND_START = 0
+        const val KIND_END = 1
+        const val KIND_SPEECH = 2
+        const val KIND_FILL = 3
+        const val KIND_BEEP = 4
+        const val AUTO_MIN_MS = 100
+        const val AUTO_MAX_MS = 400
+        const val MAX_REPLAY_SAMPLES = 8000 * 120 // two minutes
     }
 }

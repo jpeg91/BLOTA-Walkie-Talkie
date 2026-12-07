@@ -6,6 +6,8 @@ import android.bluetooth.le.AdvertiseData
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.Handler
 
@@ -19,12 +21,84 @@ internal interface FrameSource {
     fun close()
 }
 
-/** Reads 40 ms frames of 8 kHz mono audio, recording at 16 or 48 kHz and averaging down if needed. */
+/**
+ * Reads 40 ms frames of 8 kHz mono audio, recording at 16 or 48 kHz and averaging down if needed.
+ * Optional clean-up before the codec: the phone's noise suppressor and automatic gain control (when
+ * it has them) and a 120 Hz high-pass filter that removes rumble and handling noise.
+ */
 @SuppressLint("MissingPermission")
-internal class MicReader : FrameSource {
+internal class MicReader(
+    private val noiseSuppress: Boolean = false,
+    private val autoGain: Boolean = false,
+    private val highPass: Boolean = false,
+    private val info: ((String) -> Unit)? = null
+) : FrameSource {
     private var rec: AudioRecord? = null
     private var factor = 1
     private var raw = ShortArray(0)
+    private var suppressor: NoiseSuppressor? = null
+    private var gain: AutomaticGainControl? = null
+
+    // 2nd-order Butterworth high-pass, 120 Hz at 8 kHz
+    private var hb0 = 0.0
+    private var hb1 = 0.0
+    private var hb2 = 0.0
+    private var ha1 = 0.0
+    private var ha2 = 0.0
+    private var hx1 = 0.0
+    private var hx2 = 0.0
+    private var hy1 = 0.0
+    private var hy2 = 0.0
+
+    private fun setupHighPass() {
+        val w0 = 2 * Math.PI * 120.0 / 8000.0
+        val alpha = Math.sin(w0) / (2 * 0.7071)
+        val c = Math.cos(w0)
+        val a0 = 1 + alpha
+        hb0 = (1 + c) / 2 / a0
+        hb1 = -(1 + c) / a0
+        hb2 = hb0
+        ha1 = -2 * c / a0
+        ha2 = (1 - alpha) / a0
+        hx1 = 0.0; hx2 = 0.0; hy1 = 0.0; hy2 = 0.0
+    }
+
+    private fun filter(x: Int): Int {
+        val xd = x.toDouble()
+        val y = hb0 * xd + hb1 * hx1 + hb2 * hx2 - ha1 * hy1 - ha2 * hy2
+        hx2 = hx1; hx1 = xd
+        hy2 = hy1; hy1 = y
+        return y.toInt().coerceIn(-32768, 32767)
+    }
+
+    private fun attachEffects(r: AudioRecord) {
+        val notes = ArrayList<String>()
+        if (noiseSuppress) {
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    suppressor = NoiseSuppressor.create(r.audioSessionId)?.also { it.enabled = true }
+                }
+            } catch (e: Exception) {
+                suppressor = null
+            }
+            notes.add("noise suppression " + if (suppressor?.enabled == true) "on" else "not available")
+        }
+        if (autoGain) {
+            try {
+                if (AutomaticGainControl.isAvailable()) {
+                    gain = AutomaticGainControl.create(r.audioSessionId)?.also { it.enabled = true }
+                }
+            } catch (e: Exception) {
+                gain = null
+            }
+            notes.add("auto gain " + if (gain?.enabled == true) "on" else "not available")
+        }
+        if (highPass) {
+            setupHighPass()
+            notes.add("high-pass on")
+        }
+        if (notes.isNotEmpty()) info?.invoke("mic: " + notes.joinToString(", "))
+    }
 
     override fun open(frameSamples: Int): Boolean {
         for (rate in intArrayOf(8000, 16000, 48000)) {
@@ -43,6 +117,7 @@ internal class MicReader : FrameSource {
             }
             factor = rate / 8000
             raw = ShortArray(frameSamples * factor)
+            attachEffects(r)
             r.startRecording()
             rec = r
             return true
@@ -62,7 +137,8 @@ internal class MicReader : FrameSource {
         for (i in out.indices) {
             var sum = 0
             for (k in 0 until factor) sum += raw[i * factor + k]
-            out[i] = (sum / factor).toShort()
+            val v = sum / factor
+            out[i] = (if (highPass) filter(v) else v).toShort()
         }
         return true
     }
@@ -75,6 +151,10 @@ internal class MicReader : FrameSource {
         }
         rec?.release()
         rec = null
+        suppressor?.release()
+        suppressor = null
+        gain?.release()
+        gain = null
     }
 }
 
@@ -112,12 +192,25 @@ internal class WalkieTx(
     @Volatile
     var interleave = false
 
+    /** Microphone clean-up, read once when a transmission starts. */
+    @Volatile
+    var micNoiseSuppress = false
+
+    @Volatile
+    var micAutoGain = false
+
+    @Volatile
+    var micHighPass = false
+
     var packetsSent = 0
         private set
 
     fun isTalking() = running
 
-    fun start(channel: Int): Boolean = startWith(channel, MicReader())
+    fun start(channel: Int): Boolean = startWith(
+        channel,
+        MicReader(micNoiseSuppress, micAutoGain, micHighPass) { m -> handler.post { say(m) } }
+    )
 
     /** Starts transmitting from any frame source (microphone or file). */
     fun startWith(channel: Int, src: FrameSource): Boolean {

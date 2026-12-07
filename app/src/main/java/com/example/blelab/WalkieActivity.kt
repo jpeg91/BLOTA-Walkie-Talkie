@@ -43,6 +43,7 @@ class WalkieActivity : Activity() {
     private lateinit var lockButton: Button
     private lateinit var fileButton: Button
     private lateinit var fileLabel: TextView
+    private lateinit var replayButton: Button
 
     private var channel = 1
     private var txMode = M_NONE
@@ -183,12 +184,13 @@ class WalkieActivity : Activity() {
             adapter = ArrayAdapter(
                 this@WalkieActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                jitterChoices.map { "$it ms start delay" }
+                listOf("Start delay: auto (adapts)") + jitterChoices.map { "$it ms start delay" }
             )
-            setSelection(jitterChoices.indexOf(rx.jitterMs).coerceAtLeast(0))
+            setSelection(if (WalkieCore.autoDelay) 0 else jitterChoices.indexOf(rx.jitterMs).coerceAtLeast(0) + 1)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    rx.jitterMs = jitterChoices[pos]
+                    WalkieCore.autoDelay = pos == 0
+                    if (pos > 0) rx.jitterMs = jitterChoices[pos - 1]
                 }
 
                 override fun onNothingSelected(p: AdapterView<*>?) {}
@@ -199,6 +201,27 @@ class WalkieActivity : Activity() {
             isChecked = rx.fillWithPrevious
             setOnCheckedChangeListener { _, checked -> rx.fillWithPrevious = checked }
         }
+        val smoothBox = CheckBox(this).apply {
+            text = "smooth timing (stretch or squeeze speech slightly to avoid gaps)"
+            isChecked = WalkieCore.smoothTiming
+            setOnCheckedChangeListener { _, checked -> WalkieCore.smoothTiming = checked }
+        }
+        val nsBox = CheckBox(this).apply {
+            text = "mic: noise suppression (if the phone has it)"
+            isChecked = WalkieCore.micNoiseSuppress
+            setOnCheckedChangeListener { _, checked -> WalkieCore.micNoiseSuppress = checked }
+        }
+        val agcBox = CheckBox(this).apply {
+            text = "mic: automatic gain control (if the phone has it)"
+            isChecked = WalkieCore.micAutoGain
+            setOnCheckedChangeListener { _, checked -> WalkieCore.micAutoGain = checked }
+        }
+        val hpBox = CheckBox(this).apply {
+            text = "mic: high-pass filter (cuts rumble below 120 Hz)"
+            isChecked = WalkieCore.micHighPass
+            setOnCheckedChangeListener { _, checked -> WalkieCore.micHighPass = checked }
+        }
+        replayButton = button("Replay last transmission") { toggleReplay() }
         val bgBox = CheckBox(this).apply {
             text = "keep listening in the background (screen off; shows a notification)"
             isChecked = WalkieCore.backgroundListening
@@ -265,12 +288,17 @@ class WalkieActivity : Activity() {
         root.addView(row(minus, channelView, plus))
         root.addView(pttButton)
         root.addView(lockButton)
+        root.addView(replayButton)
         root.addView(qualitySpinner)
         root.addView(setsSpinner)
         root.addView(listenButton)
         root.addView(jitterSpinner)
         root.addView(holdSpinner)
         root.addView(fillBox)
+        root.addView(smoothBox)
+        root.addView(nsBox)
+        root.addView(agcBox)
+        root.addView(hpBox)
         root.addView(bgBox)
         root.addView(wakeBox)
         root.addView(beepLabel)
@@ -427,6 +455,9 @@ class WalkieActivity : Activity() {
         tx.modeIndex = WalkieCore.qualityIndex
         tx.parallelSets = WalkieCore.setsCount
         tx.interleave = WalkieCore.setsInterleaved
+        tx.micNoiseSuppress = WalkieCore.micNoiseSuppress
+        tx.micAutoGain = WalkieCore.micAutoGain
+        tx.micHighPass = WalkieCore.micHighPass
         val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
         if (ok) txMode = mode else rx.muted = false
         updateTxButtons()
@@ -441,6 +472,14 @@ class WalkieActivity : Activity() {
 
     private fun toggleLock() {
         if (txMode == M_LOCK) endTx() else if (txMode == M_NONE) beginTx(M_LOCK, null)
+    }
+
+    private fun toggleReplay() {
+        if (rx.isReplaying) {
+            rx.stopReplay()
+        } else if (!rx.replay()) {
+            say(if (rx.hasReplay) "cannot replay while talking or receiving" else "nothing to replay yet")
+        }
     }
 
     private fun toggleFile() {
@@ -500,7 +539,16 @@ class WalkieActivity : Activity() {
             "reordered (saved): ${rx.reordered}\n" +
             "too late (lost):  ${rx.tooLate}\n" +
             "last signal:      ${rx.lastRssi} dBm\n" +
-            "receiving mode:  ${WalkieProtocol.MODES[rx.lastMode]}"
+            "receiving mode:  ${WalkieProtocol.MODES[rx.lastMode]}\n" +
+            "start delay now:  ${if (WalkieCore.autoDelay) "${rx.autoDelayMs} ms (auto)" else "${rx.jitterMs} ms (fixed)"}\n" +
+            "underruns:        last ${rx.lastUnderruns}, total ${rx.totalUnderruns}\n" +
+            "stretched/squeezed: ${rx.stretchedUp} / ${rx.stretchedDown}"
+        replayButton.isEnabled = rx.hasReplay
+        replayButton.text = when {
+            rx.isReplaying -> "Stop replay"
+            rx.hasReplay -> "Replay last transmission (${"%.1f".format(rx.replaySeconds)} s)"
+            else -> "Replay last transmission (none yet)"
+        }
         logView.text = WalkieCore.logText()
     }
 

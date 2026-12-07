@@ -32,6 +32,8 @@ internal object WalkieCore {
         WalkieRx(adapter, handler, { m -> say(m) }) { s -> rxState = s }.also {
             it.beepLevel = beepAmplitude(beepPercent)
             it.holdMs = reorderHoldMs
+            it.autoDelay = autoDelay
+            it.smoothTiming = smoothTiming
         }
     }
 
@@ -100,6 +102,41 @@ internal object WalkieCore {
         val f = pct.coerceIn(0, 100) / 100.0
         return (10000 * f * f).toInt() // squared so the slider feels even
     }
+
+    /** Start delay adapts to how the last transmissions played (the "Auto" choice in the delay list). */
+    var autoDelay: Boolean
+        get() = prefs().getBoolean("auto_delay", false)
+        set(v) {
+            prefs().edit().putBoolean("auto_delay", v).apply()
+            rx.autoDelay = v
+        }
+
+    /** Stretch or squeeze received speech slightly to keep playback smooth. */
+    var smoothTiming: Boolean
+        get() = prefs().getBoolean("smooth_timing", false)
+        set(v) {
+            prefs().edit().putBoolean("smooth_timing", v).apply()
+            rx.smoothTiming = v
+        }
+
+    /** Microphone clean-up used when we transmit. */
+    var micNoiseSuppress: Boolean
+        get() = prefs().getBoolean("mic_ns", false)
+        set(v) {
+            prefs().edit().putBoolean("mic_ns", v).apply()
+        }
+
+    var micAutoGain: Boolean
+        get() = prefs().getBoolean("mic_agc", false)
+        set(v) {
+            prefs().edit().putBoolean("mic_agc", v).apply()
+        }
+
+    var micHighPass: Boolean
+        get() = prefs().getBoolean("mic_hp", false)
+        set(v) {
+            prefs().edit().putBoolean("mic_hp", v).apply()
+        }
 
     // ---- imported audio file (8 kHz mono), kept here so it survives the screen being recreated
     @Volatile
