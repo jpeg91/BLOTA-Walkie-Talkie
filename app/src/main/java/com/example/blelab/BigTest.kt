@@ -26,10 +26,11 @@ import java.util.Random
 //   test packet   : [0]=channel(1) [1]=seq [2]=1 [3]=runId [4]=step [5]=schedule version, rest filler
 //   report chunk  : [0]=channel(1) [1]=seq [2]=2 [3]=runId [4]=chunk index [5]=chunk count, then data
 
-internal const val BT_VERSION = 4
+internal const val BT_VERSION = 5
 private const val T_TEST = 1
 private const val T_REPORT = 2
-private const val REPORT_SECONDS = 30
+private const val REPORT_SECONDS = 20
+private const val STEP_SEC = 10 // numbers settle well before this; keep durationSec * 1000 / intervalMs under 256
 private const val REPORT_INTERVAL_MS = 120L
 private const val CHUNK_DATA = 21
 
@@ -55,39 +56,39 @@ private class Step(
 
 // Keep seq below 256 inside a step: durationSec * 1000 / intervalMs must stay under 256.
 private val BIG_STEPS: List<Step> = listOf(
-    Step("legacy set 200ms", 1, 200, 27, false, 20),
-    Step("legacy set 100ms", 1, 100, 27, false, 20),
-    Step("legacy set 240ms", 1, 240, 27, false, 20),
-    Step("legacy set 300ms", 1, 300, 27, false, 20),
-    Step("legacy set 400ms", 1, 400, 27, false, 20),
-    Step("legacy set 500ms", 1, 500, 27, false, 20),
-    Step("legacy restart 200ms", 2, 200, 27, false, 20),
+    Step("legacy set 200ms", 1, 200, 27, false, STEP_SEC),
+    Step("legacy set 100ms", 1, 100, 27, false, STEP_SEC),
+    Step("legacy set 240ms", 1, 240, 27, false, STEP_SEC),
+    Step("legacy set 300ms", 1, 300, 27, false, STEP_SEC),
+    Step("legacy set 400ms", 1, 400, 27, false, STEP_SEC),
+    Step("legacy set 500ms", 1, 500, 27, false, STEP_SEC),
+    Step("legacy restart 200ms", 2, 200, 27, false, STEP_SEC),
     Step("probe: 28 byte legacy payload (sender only)", 1, 200, 28, false, 0, true),
-    Step("2 parallel legacy sets, 100ms", 1, 100, 27, false, 20, sets = 2),
-    Step("2 parallel legacy sets, 200ms", 1, 200, 27, false, 20, sets = 2),
-    Step("3 parallel legacy sets, 100ms", 1, 100, 27, false, 20, sets = 3),
-    Step("3 parallel legacy sets, 200ms", 1, 200, 27, false, 20, sets = 3),
+    Step("2 parallel legacy sets, 100ms", 1, 100, 27, false, STEP_SEC, sets = 2),
+    Step("2 parallel legacy sets, 200ms", 1, 200, 27, false, STEP_SEC, sets = 2),
+    Step("3 parallel legacy sets, 100ms", 1, 100, 27, false, STEP_SEC, sets = 3),
+    Step("3 parallel legacy sets, 200ms", 1, 200, 27, false, STEP_SEC, sets = 3),
     // the packet rates of the walkie-talkie's 1200 (160 ms) and 2400 (80 ms) modes, with and without parallel sets
-    Step("legacy set 160ms (walkie 1200 rate)", 1, 160, 27, false, 20),
-    Step("legacy set 80ms (walkie 2400 rate)", 1, 80, 27, false, 20),
-    Step("2 parallel legacy sets, 160ms", 1, 160, 27, false, 20, sets = 2),
-    Step("2 parallel legacy sets, 80ms", 1, 80, 27, false, 20, sets = 2),
-    Step("3 parallel legacy sets, 160ms", 1, 160, 27, false, 20, sets = 3),
-    Step("3 parallel legacy sets, 80ms", 1, 80, 27, false, 20, sets = 3),
+    Step("legacy set 160ms (walkie 1200 rate)", 1, 160, 27, false, STEP_SEC),
+    Step("legacy set 80ms (walkie 2400 rate)", 1, 80, 27, false, STEP_SEC),
+    Step("2 parallel legacy sets, 160ms", 1, 160, 27, false, STEP_SEC, sets = 2),
+    Step("2 parallel legacy sets, 80ms", 1, 80, 27, false, STEP_SEC, sets = 2),
+    Step("3 parallel legacy sets, 160ms", 1, 160, 27, false, STEP_SEC, sets = 3),
+    Step("3 parallel legacy sets, 80ms", 1, 80, 27, false, STEP_SEC, sets = 3),
     // sets taking turns (each carries every Nth packet) at the walkie-talkie packet rates
-    Step("2 interleaved legacy sets, 160ms", 1, 160, 27, false, 20, sets = 2, interleave = true),
-    Step("3 interleaved legacy sets, 160ms", 1, 160, 27, false, 20, sets = 3, interleave = true),
-    Step("2 interleaved legacy sets, 80ms", 1, 80, 27, false, 20, sets = 2, interleave = true),
-    Step("3 interleaved legacy sets, 80ms", 1, 80, 27, false, 20, sets = 3, interleave = true),
+    Step("2 interleaved legacy sets, 160ms", 1, 160, 27, false, STEP_SEC, sets = 2, interleave = true),
+    Step("3 interleaved legacy sets, 160ms", 1, 160, 27, false, STEP_SEC, sets = 3, interleave = true),
+    Step("2 interleaved legacy sets, 80ms", 1, 80, 27, false, STEP_SEC, sets = 2, interleave = true),
+    Step("3 interleaved legacy sets, 80ms", 1, 80, 27, false, STEP_SEC, sets = 3, interleave = true),
     // 120 ms is the walkie-talkie 1600 rate
-    Step("legacy set 120ms (walkie 1600 rate)", 1, 120, 27, false, 20),
-    Step("2 parallel legacy sets, 120ms", 1, 120, 27, false, 20, sets = 2),
-    Step("3 parallel legacy sets, 120ms", 1, 120, 27, false, 20, sets = 3),
-    Step("2 interleaved legacy sets, 120ms", 1, 120, 27, false, 20, sets = 2, interleave = true),
-    Step("3 interleaved legacy sets, 120ms", 1, 120, 27, false, 20, sets = 3, interleave = true),
-    Step("extended set 200ms 100B", 0, 200, 100, false, 20),
-    Step("extended coded PHY 200ms 100B", 0, 200, 100, true, 20),
-    Step("legacy set 200ms (repeat of first step)", 1, 200, 27, false, 20)
+    Step("legacy set 120ms (walkie 1600 rate)", 1, 120, 27, false, STEP_SEC),
+    Step("2 parallel legacy sets, 120ms", 1, 120, 27, false, STEP_SEC, sets = 2),
+    Step("3 parallel legacy sets, 120ms", 1, 120, 27, false, STEP_SEC, sets = 3),
+    Step("2 interleaved legacy sets, 120ms", 1, 120, 27, false, STEP_SEC, sets = 2, interleave = true),
+    Step("3 interleaved legacy sets, 120ms", 1, 120, 27, false, STEP_SEC, sets = 3, interleave = true),
+    Step("extended set 200ms 100B", 0, 200, 100, false, STEP_SEC),
+    Step("extended coded PHY 200ms 100B", 0, 200, 100, true, STEP_SEC),
+    Step("legacy set 200ms (repeat of first step)", 1, 200, 27, false, STEP_SEC)
 )
 
 private fun statusName(c: Int) = when (c) {
@@ -112,6 +113,72 @@ private fun w16(out: ByteArrayOutputStream, v: Int) {
 private fun ascii(s: String, max: Int): ByteArray {
     val b = s.filter { it.code in 32..126 }.take(max).toByteArray(Charsets.US_ASCII)
     return byteArrayOf(b.size.toByte()) + b
+}
+
+/** Reorder hold times tried in the report (ms); 0 means a late packet is simply dropped. */
+private val HOLD_TRIALS = listOf(0, 100, 150, 200, 250)
+
+/**
+ * Replays the arrivals of one step through the same reorder hold as WalkieRx and returns how many packets
+ * would have been played in order. A packet that is behind the one being played is dropped; one ahead of a
+ * missing packet waits up to holdMs for it, then the receiver gives up on the missing one and plays on.
+ */
+private fun simulateHold(arr: List<Long>, holdMs: Int): Int {
+    var played = 0
+    var started = false
+    var lastSeq = 0
+    val held = HashMap<Int, Long>() // seq -> arrival ms
+
+    fun release(seq: Int) {
+        played++
+        lastSeq = seq
+    }
+
+    fun drain() {
+        while (true) {
+            val next = (lastSeq + 1) and 0xFF
+            if (held.remove(next) == null) break
+            release(next)
+        }
+    }
+
+    fun flush(now: Long) {
+        while (held.isNotEmpty()) {
+            val oldest = held.values.minOrNull() ?: break
+            if (oldest + holdMs > now) break
+            val base = (lastSeq + 1) and 0xFF
+            val seq = held.keys.minByOrNull { (it - base) and 0xFF } ?: break
+            held.remove(seq)
+            release(seq)
+            drain()
+        }
+    }
+
+    for (a in arr) {
+        val t = a shr 8
+        val seq = (a and 0xFF).toInt()
+        if (holdMs > 0) flush(t)
+        if (!started) {
+            started = true
+            release(seq)
+            continue
+        }
+        if (holdMs <= 0) {
+            val diff = (seq - lastSeq) and 0xFF
+            if (diff != 0 && diff < 128) release(seq)
+            continue
+        }
+        val ahead = (seq - (lastSeq + 1)) and 0xFF
+        when {
+            ahead == 0 -> {
+                release(seq)
+                drain()
+            }
+            ahead < 128 -> if (!held.containsKey(seq)) held[seq] = t
+        }
+    }
+    if (holdMs > 0) flush(Long.MAX_VALUE / 2)
+    return played
 }
 
 @SuppressLint("MissingPermission")
@@ -148,6 +215,7 @@ internal class BigTest(
         var rssiMin = 0
         var rssiMax = 0
         var legacy = "?"
+        val arr = ArrayList<Long>() // every callback in arrival order: (arrival ms shl 8) or seq
     }
 
     private class SenderInfo(
@@ -413,7 +481,7 @@ internal class BigTest(
                 r.fail = t.failCount()
                 r.late = lateMax
                 tx = null
-                handler.postDelayed({ if (g == gen && running) nextStep() }, 2500)
+                handler.postDelayed({ if (g == gen && running) nextStep() }, 1500)
             }
         }, 500)
     }
@@ -609,6 +677,7 @@ internal class BigTest(
             s.rssiN++
             if (Build.VERSION.SDK_INT >= 26) s.legacy = r.isLegacy.toString()
             curStep = step
+            s.arr.add(((r.timestampNanos / 1_000_000L) shl 8) or seqv.toLong())
             if (s.seen[seqv]) {
                 s.dup++
                 return
@@ -765,6 +834,12 @@ internal class BigTest(
                 sb.append("  RX: unique ${s.unique}/$expected loss ${f1(loss)}% dup ${s.dup} callbacks ${s.cb} ")
                 sb.append("rssi avg $rssiAvg (${s.rssiMin}..${s.rssiMax}) legacy=${s.legacy}\n")
                 sb.append("      interval ms min/avg/max ${f1(ivMin)}/${f1(ivAvg)}/${f1(s.ivMax)} gaps>1.5x ${s.gaps}\n")
+                // what the walkie-talkie receiver would actually play: packets must be in order, so late ones are lost
+                val sim = HOLD_TRIALS.joinToString(" / ") { h ->
+                    val played = simulateHold(s.arr, h)
+                    f1(if (expected > 0) maxOf(0.0, (expected - played) * 100.0 / expected) else 0.0)
+                }
+                sb.append("      walkie loss, reorder hold ${HOLD_TRIALS.joinToString("/")} ms (0 = off): $sim %\n")
             }
             if (sx != null) {
                 sb.append("  TX: ${statusName(sx[0])}")
