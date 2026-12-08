@@ -58,14 +58,14 @@ internal object WalkieCore {
 
     /** Index into WalkieProtocol.MODES: the quality used when we transmit. */
     var qualityIndex: Int
-        get() = prefs().getInt("quality", 0).coerceIn(0, WalkieProtocol.MODES.size - 1)
+        get() = prefs().getInt("quality", 1).coerceIn(0, WalkieProtocol.MODES.size - 1)
         set(v) {
             prefs().edit().putInt("quality", v).apply()
         }
 
     /** Index into SETS_LABELS: how packets are spread over advertising sets when we transmit. */
     var setsChoice: Int
-        get() = prefs().getInt("sets_choice", 0).coerceIn(0, SETS_LABELS.size - 1)
+        get() = prefs().getInt("sets_choice", 3).coerceIn(0, SETS_LABELS.size - 1)
         set(v) {
             prefs().edit().putInt("sets_choice", v).apply()
         }

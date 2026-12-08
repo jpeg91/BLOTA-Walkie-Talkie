@@ -220,8 +220,11 @@ class MainActivity : Activity() {
     private lateinit var codecSpinner: Spinner
     private lateinit var batchSpinner: Spinner
     private lateinit var repeatBox: CheckBox
+    private lateinit var voiceNsBox: CheckBox
+    private lateinit var voiceAgcBox: CheckBox
+    private lateinit var voiceHpBox: CheckBox
     private val batchChoices = listOf(120, 160, 200, 240, 280, 300, 400)
-    private val voice by lazy { VoiceLab(handler, this::say) { voiceStatus.text = it } }
+    private val voice by lazy { VoiceLab(handler, this::say) { voiceStatus.text = it + "\n" + voice.clipSummary() } }
 
     private val logLines = ArrayDeque<String>()
 
@@ -382,6 +385,9 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         repeatBox = CheckBox(this).apply { text = "fill lost packets with previous audio (instead of silence)" }
+        voiceNsBox = CheckBox(this).apply { text = "record with noise suppression (if the phone has it)" }
+        voiceAgcBox = CheckBox(this).apply { text = "record with automatic gain control (if the phone has it)" }
+        voiceHpBox = CheckBox(this).apply { text = "record with high-pass filter (cuts rumble below 120 Hz)" }
         rxButton = button("RX start") { toggleRx() }
 
         root.addView(capsView)
@@ -392,15 +398,26 @@ class MainActivity : Activity() {
         root.addView(row(button("Stop Big Test") { big.stop() }, button("Copy big report") { copyBigReport() }))
         root.addView(bigView)
         root.addView(TextView(this).apply { text = "\n-- VOICE LAB (record, codec, simulated loss, play) --" })
-        root.addView(row(button("Record 5 s") { voiceRecord() }, button("Play original") { voice.playOriginal() }))
+        root.addView(voiceNsBox)
+        root.addView(voiceAgcBox)
+        root.addView(voiceHpBox)
+        root.addView(row(button("Record A (5 s)") { voiceRecord(0) }, button("Record B (5 s)") { voiceRecord(1) }))
+        root.addView(row(button("Play A original") { voice.playOriginal(0) }, button("Play B original") { voice.playOriginal(1) }))
+        root.addView(button("B = A with high-pass (same recording)") { voice.copyAToBWithHighPass() })
         root.addView(row(codecSpinner, batchSpinner))
         root.addView(lossLabel)
         root.addView(lossBar)
         root.addView(repeatBox)
         root.addView(
             row(
-                button("Play via codec + loss") { voicePlay(lossBar.progress) },
-                button("Play via codec, no loss") { voicePlay(0) }
+                button("Play A via codec") { voicePlay(0, lossBar.progress) },
+                button("Play B via codec") { voicePlay(1, lossBar.progress) }
+            )
+        )
+        root.addView(
+            row(
+                button("A then B via codec") { voicePlayBoth(lossBar.progress) },
+                button("A then B, no loss") { voicePlayBoth(0) }
             )
         )
         root.addView(voiceStatus)
@@ -704,17 +721,27 @@ class MainActivity : Activity() {
     private fun hasMic() = Build.VERSION.SDK_INT < 23 ||
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun voiceRecord() {
+    private fun voiceRecord(slot: Int) {
         if (!hasMic()) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
             say("grant the microphone permission, then tap Record again")
             return
         }
-        voice.record(5)
+        voice.record(5, slot, voiceNsBox.isChecked, voiceAgcBox.isChecked, voiceHpBox.isChecked)
     }
 
-    private fun voicePlay(lossPct: Int) {
+    private fun voicePlay(slot: Int, lossPct: Int) {
         voice.playProcessed(
+            slot,
+            codecSpinner.selectedItem as String,
+            batchChoices[batchSpinner.selectedItemPosition],
+            lossPct,
+            repeatBox.isChecked
+        )
+    }
+
+    private fun voicePlayBoth(lossPct: Int) {
+        voice.playBoth(
             codecSpinner.selectedItem as String,
             batchChoices[batchSpinner.selectedItemPosition],
             lossPct,

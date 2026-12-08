@@ -6,7 +6,10 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -101,12 +104,18 @@ class WalkieActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
+            setPadding(dp(12), dp(12), dp(12), dp(24))
         }
 
         fun button(label: String, onClick: () -> Unit) = Button(this).apply {
             text = label
             isAllCaps = false
+            setTextColor(ACCENT)
+            background = RippleDrawable(
+                ColorStateList.valueOf(0x331B5FC4),
+                rounded(TONAL, 10),
+                null
+            )
             setOnClickListener { onClick() }
         }
 
@@ -117,28 +126,37 @@ class WalkieActivity : Activity() {
         }
 
         statusView = TextView(this).apply {
-            textSize = 20f
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
             text = "starting..."
         }
 
         channelView = TextView(this).apply {
             textSize = 30f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val minus = button("-") { changeChannel(-1) }.apply {
-            layoutParams = LinearLayout.LayoutParams(160, LinearLayout.LayoutParams.WRAP_CONTENT)
+            textSize = 22f
+            layoutParams = LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         val plus = button("+") { changeChannel(1) }.apply {
-            layoutParams = LinearLayout.LayoutParams(160, LinearLayout.LayoutParams.WRAP_CONTENT)
+            textSize = 22f
+            layoutParams = LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
         pttButton = Button(this).apply {
             text = "HOLD TO TALK"
             textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            background = rounded(ACCENT, 28)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 520
-            ).apply { topMargin = 24; bottomMargin = 24 }
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
+            ).apply { topMargin = dp(10); bottomMargin = dp(10) }
             setOnTouchListener { _, ev ->
                 when (ev.action) {
                     MotionEvent.ACTION_DOWN -> when (txMode) {
@@ -218,14 +236,26 @@ class WalkieActivity : Activity() {
             }
         }
         busyView = TextView(this).apply {
-            textSize = 18f
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            setPadding(12, 16, 12, 16)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             text = "..."
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
         }
-        signalBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
-        signalView = TextView(this).apply { textSize = 13f }
+        signalBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        signalView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(MUTED)
+        }
         val lockoutBox = CheckBox(this).apply {
             text = "talk lockout: do not start talking while someone else is talking"
             isChecked = WalkieCore.talkLockout
@@ -380,45 +410,42 @@ class WalkieActivity : Activity() {
             textSize = 11f
         }
 
-        root.addView(statusView)
-        root.addView(busyView)
-        root.addView(signalBar)
-        root.addView(signalView)
-        root.addView(TextView(this).apply { text = "\nChannel" })
-        root.addView(row(minus, channelView, plus))
-        root.addView(pttButton)
-        root.addView(lockButton)
-        root.addView(replayButton)
-        root.addView(qualitySpinner)
-        root.addView(setsSpinner)
-        root.addView(listenButton)
-        root.addView(jitterSpinner)
-        root.addView(holdSpinner)
-        root.addView(fillBox)
-        root.addView(smoothBox)
-        root.addView(nsBox)
-        root.addView(agcBox)
-        root.addView(hpBox)
-        root.addView(lockoutBox)
-        root.addView(focusSpinner)
-        root.addView(voxBox)
-        root.addView(voxSpinner)
-        root.addView(bgBox)
-        root.addView(wakeBox)
-        root.addView(beepLabel)
-        root.addView(beepBar)
-        root.addView(TextView(this).apply { text = "\n-- broadcast an audio file --" })
-        root.addView(pickButton)
-        root.addView(fileLabel)
-        root.addView(row(fileButton, loopToggle))
-        root.addView(enhanceBox)
-        root.addView(TextView(this).apply { text = "\n" })
-        root.addView(testBedButton)
-        root.addView(TextView(this).apply { text = "\n-- stats --" })
-        root.addView(statsView)
-        root.addView(TextView(this).apply { text = "\n-- log --" })
-        root.addView(logView)
-        setContentView(ScrollView(this).apply { addView(root) })
+        // everything that was on this screen is still here, just grouped; tap a heading to fold a group
+        lockButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        replayButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        fileButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        loopToggle.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+
+        root.addView(card().apply {
+            addView(statusView)
+            addView(busyView)
+            addView(signalBar)
+            addView(signalView)
+        })
+        root.addView(card().apply {
+            addView(TextView(this@WalkieActivity).apply {
+                text = "CHANNEL"
+                textSize = 12f
+                letterSpacing = 0.1f
+                setTextColor(MUTED)
+            })
+            addView(row(minus, channelView, plus))
+            addView(pttButton)
+            addView(row(lockButton, replayButton))
+        })
+        root.addView(section("Listening", listenButton, bgBox, wakeBox))
+        root.addView(section("Sending", qualitySpinner, setsSpinner, lockoutBox))
+        root.addView(section("Microphone", nsBox, agcBox, hpBox))
+        root.addView(section("Hands-free (VOX)", voxBox, voxSpinner))
+        root.addView(section("Receiving and playback", jitterSpinner, holdSpinner, fillBox, smoothBox, focusSpinner, beepLabel, beepBar))
+        root.addView(section("Broadcast an audio file", pickButton, fileLabel, row(fileButton, loopToggle), enhanceBox))
+        root.addView(section("Stats", statsView))
+        root.addView(section("Log", logView))
+        root.addView(section("Tools", testBedButton))
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(PAGE)
+            addView(root)
+        })
 
         updateChannelLabel()
         handler.post(ui)
@@ -643,6 +670,15 @@ class WalkieActivity : Activity() {
             WalkieCore.talkLockout && rx.isReceiving -> "CHANNEL BUSY"
             else -> "HOLD TO TALK"
         }
+        val c = when {
+            txMode != M_NONE -> Color.rgb(211, 47, 47)
+            WalkieCore.talkLockout && rx.isReceiving -> Color.rgb(138, 143, 152)
+            else -> ACCENT
+        }
+        if (c != pttColor) {
+            pttColor = c
+            pttButton.background = rounded(c, 28)
+        }
         lockButton.text = if (txMode == M_LOCK) "Stop locked talk" else "Lock talk on"
         fileButton.text = if (txMode == M_FILE) "Stop broadcast" else "Broadcast file"
     }
@@ -701,6 +737,53 @@ class WalkieActivity : Activity() {
         logView.text = WalkieCore.logText()
     }
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+    }
+
+    /** A white rounded panel with a little shadow. */
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(Color.WHITE, 16)
+        elevation = dp(2).toFloat()
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) }
+    }
+
+    /** A card with a heading; tapping the heading folds or unfolds its contents. Starts unfolded. */
+    private fun section(title: String, vararg views: View): View {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        views.forEach {
+            body.addView(it, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) })
+        }
+        val header = TextView(this).apply {
+            text = "\u25BC  $title"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ACCENT)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        header.setOnClickListener {
+            val open = body.visibility != View.VISIBLE
+            body.visibility = if (open) View.VISIBLE else View.GONE
+            header.text = (if (open) "\u25BC  " else "\u25B6  ") + title
+        }
+        return card().apply {
+            addView(header)
+            addView(body)
+        }
+    }
+
+    private var pttColor = 0
+    private var busyColor = 0
+
     /** Channel busy light and signal-strength meter. */
     private fun updateBusyAndSignal() {
         val busy: String
@@ -712,7 +795,10 @@ class WalkieActivity : Activity() {
             else -> { busy = "channel clear"; color = Color.rgb(30, 140, 60) }
         }
         busyView.text = busy
-        busyView.setBackgroundColor(color)
+        if (color != busyColor) {
+            busyColor = color
+            busyView.background = rounded(color, 12)
+        }
 
         val age = SystemClock.elapsedRealtime() - rx.lastRssiMs
         var text: String
@@ -742,6 +828,11 @@ class WalkieActivity : Activity() {
         const val M_LOCK = 2
         const val M_FILE = 3
         const val M_VOX = 4
+        val ACCENT = Color.rgb(27, 95, 196)
+        val TONAL = Color.rgb(231, 238, 250)
+        val PAGE = Color.rgb(241, 243, 246)
+        val INK = Color.rgb(31, 41, 51)
+        val MUTED = Color.rgb(107, 114, 128)
         const val REQ_AUDIO = 3
     }
 }

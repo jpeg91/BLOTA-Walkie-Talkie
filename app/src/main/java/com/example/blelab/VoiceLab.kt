@@ -3,15 +3,17 @@ package com.example.blelab
 import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
 import android.media.AudioTrack
-import android.media.MediaRecorder
 import android.os.Handler
 import java.util.Random
 
 // Voice Lab: record a few seconds, push it through a codec in packet-sized batches, drop packets at a
 // chosen rate, and play the result. Nothing here uses Bluetooth; it answers "what does this packet
 // length and loss rate sound like?".
+//
+// Two clip slots, A and B, make it an A/B listening tool: record each with different microphone
+// clean-up (noise suppression, auto gain, high-pass), or make B from A with the software high-pass,
+// then play them back to back through the same codec with the same packet losses.
 
 @Suppress("DEPRECATION")
 @SuppressLint("MissingPermission")
@@ -20,7 +22,8 @@ internal class VoiceLab(
     private val say: (String) -> Unit,
     private val status: (String) -> Unit
 ) {
-    private var pcm = ShortArray(0)
+    private val clips = arrayOf(ShortArray(0), ShortArray(0))
+    private val labels = arrayOf("", "")
 
     @Volatile
     private var busy = false
@@ -40,21 +43,39 @@ internal class VoiceLab(
 
     // ------------------------------------------------------------ record
 
-    fun record(seconds: Int) {
+    private fun slotName(slot: Int) = if (slot == 0) "A" else "B"
+
+    /** One line per clip: what it was recorded with and how long it is. */
+    fun clipSummary(): String {
+        val sb = StringBuilder()
+        for (i in 0..1) {
+            sb.append("\n").append(slotName(i)).append(": ")
+            if (clips[i].isEmpty()) sb.append("empty") else {
+                sb.append("%.1f".format(clips[i].size / 8000.0)).append(" s, ").append(labels[i])
+            }
+        }
+        return sb.toString()
+    }
+
+    fun record(seconds: Int, slot: Int, noiseSuppress: Boolean, autoGain: Boolean, highPass: Boolean) {
         if (busy) {
             say("voice lab is busy")
             return
         }
         busy = true
-        setStatus("recording $seconds s, speak now...")
+        val name = slotName(slot)
+        setStatus("recording $name for $seconds s, speak now...")
         Thread {
             try {
-                val captured = capture(seconds)
+                val notes = StringBuilder()
+                val captured = capture(seconds, noiseSuppress, autoGain, highPass, notes)
                 if (captured != null) {
+                    val label = if (notes.isEmpty()) "no clean-up" else notes.toString()
                     handler.post {
-                        pcm = captured
+                        clips[slot] = captured
+                        labels[slot] = label
                         busy = false
-                        status("recorded $seconds s. Play it back, or run it through a codec.")
+                        status("recorded $name. Play it back, or run it through a codec.")
                     }
                 } else {
                     finish("recording failed (microphone unavailable or sample rate unsupported)")
@@ -65,42 +86,74 @@ internal class VoiceLab(
         }.start()
     }
 
-    /** Records at 8 kHz, or at 16 / 48 kHz and averages down if the phone refuses 8 kHz. */
-    private fun capture(seconds: Int): ShortArray? {
-        for (rate in intArrayOf(8000, 16000, 48000)) {
-            val minBuf = AudioRecord.getMinBufferSize(
-                rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBuf <= 0) continue
-            val rec = AudioRecord(
-                MediaRecorder.AudioSource.MIC, rate,
-                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf, rate)
-            )
-            if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                rec.release()
-                continue
-            }
-            val total = rate * seconds
-            val raw = ShortArray(total)
-            var got = 0
-            rec.startRecording()
+    /** Records through the same microphone reader the walkie-talkie uses, so the clean-up is identical. */
+    private fun capture(
+        seconds: Int,
+        noiseSuppress: Boolean,
+        autoGain: Boolean,
+        highPass: Boolean,
+        notes: StringBuilder
+    ): ShortArray? {
+        val mic = MicReader(noiseSuppress, autoGain, highPass) { m ->
+            if (notes.isNotEmpty()) notes.append("; ")
+            notes.append(m.removePrefix("mic: "))
+        }
+        if (!mic.open(FRAME)) return null
+        val total = seconds * 8000
+        val out = ShortArray(total)
+        val frame = ShortArray(FRAME)
+        var got = 0
+        try {
             while (got < total) {
-                val n = rec.read(raw, got, minOf(1024, total - got))
-                if (n <= 0) break
+                if (!mic.readFrame(frame)) return null
+                val n = minOf(FRAME, total - got)
+                System.arraycopy(frame, 0, out, got, n)
                 got += n
             }
-            rec.stop()
-            rec.release()
-            if (got < total) return null
-            val f = rate / 8000
-            return ShortArray(seconds * 8000) { i ->
-                var sum = 0
-                for (k in 0 until f) sum += raw[i * f + k]
-                (sum / f).toShort()
-            }
+        } finally {
+            mic.close()
         }
-        return null
+        return out
+    }
+
+    /** Copies A into B with the same 120 Hz high-pass the microphone option uses: a fair test on one recording. */
+    fun copyAToBWithHighPass() {
+        if (busy) {
+            say("voice lab is busy")
+            return
+        }
+        val a = clips[0]
+        if (a.isEmpty()) {
+            setStatus("record A first")
+            return
+        }
+        clips[1] = highPass(a)
+        labels[1] = "A with the software high-pass applied"
+        setStatus("B is now A with the high-pass applied. Play A then B.")
+    }
+
+    private fun highPass(x: ShortArray): ShortArray {
+        val w0 = 2 * Math.PI * 120.0 / 8000.0
+        val alpha = Math.sin(w0) / (2 * 0.7071)
+        val c = Math.cos(w0)
+        val a0 = 1 + alpha
+        val b0 = (1 + c) / 2 / a0
+        val b1 = -(1 + c) / a0
+        val a1 = -2 * c / a0
+        val a2 = (1 - alpha) / a0
+        var x1 = 0.0
+        var x2 = 0.0
+        var y1 = 0.0
+        var y2 = 0.0
+        return ShortArray(x.size) { i ->
+            val v = x[i].toDouble()
+            val y = b0 * v + b1 * x1 + b0 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = v
+            y2 = y1
+            y1 = y
+            y.toInt().coerceIn(-32768, 32767).toShort()
+        }
     }
 
     // ------------------------------------------------------------ playback
@@ -129,9 +182,9 @@ internal class VoiceLab(
         }
     }
 
-    fun playOriginal() {
-        if (pcm.isEmpty()) {
-            setStatus("nothing recorded yet")
+    fun playOriginal(slot: Int) {
+        if (clips[slot].isEmpty()) {
+            setStatus("nothing recorded in ${slotName(slot)} yet")
             return
         }
         if (busy) {
@@ -139,42 +192,61 @@ internal class VoiceLab(
             return
         }
         busy = true
-        val data = pcm
-        setStatus("playing original...")
+        val data = clips[slot]
+        setStatus("playing ${slotName(slot)} original...")
         Thread {
             try {
                 playBlocking(data)
-                finish("played original")
+                finish("played ${slotName(slot)} original")
             } catch (e: Exception) {
                 finish("playback error: ${e.javaClass.simpleName}: ${e.message}")
             }
         }.start()
     }
 
-    fun playProcessed(label: String, batchMs: Int, lossPct: Int, repeatOnLoss: Boolean) {
-        if (pcm.isEmpty()) {
-            setStatus("nothing recorded yet")
-            return
+    fun playProcessed(slot: Int, label: String, batchMs: Int, lossPct: Int, repeatOnLoss: Boolean) {
+        playSlots(listOf(slot), label, batchMs, lossPct, repeatOnLoss)
+    }
+
+    /** A, a short pause, then B: same codec, same packet size, same packets dropped. */
+    fun playBoth(label: String, batchMs: Int, lossPct: Int, repeatOnLoss: Boolean) {
+        playSlots(listOf(0, 1), label, batchMs, lossPct, repeatOnLoss)
+    }
+
+    private fun playSlots(slots: List<Int>, label: String, batchMs: Int, lossPct: Int, repeatOnLoss: Boolean) {
+        for (sl in slots) {
+            if (clips[sl].isEmpty()) {
+                setStatus("nothing recorded in ${slotName(sl)} yet")
+                return
+            }
         }
         if (busy) {
             say("voice lab is busy")
             return
         }
         busy = true
-        val data = pcm
+        val data = slots.map { clips[it] }
+        val seed = System.nanoTime() // one seed per press, so every clip loses the same packets
         setStatus("encoding...")
         Thread {
-            var codec: SpeechCodec? = null
             try {
-                codec = makeCodec(label)
-                val r = process(data, codec, batchMs, lossPct, repeatOnLoss)
-                setStatus("playing... ${r.info}")
-                playBlocking(r.samples)
-                finish(r.info)
+                val infos = ArrayList<String>()
+                for ((n, sl) in slots.withIndex()) {
+                    var codec: SpeechCodec? = null // a fresh codec each time, so neither clip inherits the other's state
+                    try {
+                        codec = makeCodec(label)
+                        val r = process(data[n], codec, batchMs, lossPct, repeatOnLoss, seed)
+                        setStatus("playing ${slotName(sl)}... ${r.info}")
+                        playBlocking(r.samples)
+                        infos.add(if (slots.size > 1) "${slotName(sl)}: ${r.info}" else r.info)
+                        if (n < slots.size - 1) Thread.sleep(500)
+                    } finally {
+                        codec?.release()
+                    }
+                }
+                finish(infos.joinToString("\n"))
             } catch (e: Throwable) {
                 finish("error: ${e.javaClass.simpleName}: ${e.message}")
-            } finally {
-                codec?.release()
             }
         }.start()
     }
@@ -186,7 +258,8 @@ internal class VoiceLab(
         codec: SpeechCodec,
         batchMs: Int,
         lossPct: Int,
-        repeatOnLoss: Boolean
+        repeatOnLoss: Boolean,
+        seed: Long
     ): Result {
         val fs = codec.frameSamples
         val frameMs = fs / 8
@@ -198,7 +271,7 @@ internal class VoiceLab(
         for (f in 0 until nFrames) frames.add(codec.encode(padded, f * fs))
 
         val out = ShortArray(nFrames * fs)
-        val rnd = Random()
+        val rnd = Random(seed)
         var packets = 0
         var lost = 0
         var payloadBytes = 0
@@ -234,5 +307,9 @@ internal class VoiceLab(
             "$payloadBytes bytes per packet ($fits the 24-byte legacy audio budget), " +
             "lost $lost of $packets packets (${f1(pct)}%)"
         return Result(out.copyOf(input.size), info)
+    }
+
+    private companion object {
+        const val FRAME = 320 // 40 ms at 8 kHz
     }
 }
