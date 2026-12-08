@@ -224,7 +224,7 @@ class MainActivity : Activity() {
     private lateinit var voiceAgcBox: CheckBox
     private lateinit var voiceHpBox: CheckBox
     private val batchChoices = listOf(120, 160, 200, 240, 280, 300, 400)
-    private val voice by lazy { VoiceLab(handler, this::say) { voiceStatus.text = it + "\n" + voice.clipSummary() } }
+    private val voice: VoiceLab by lazy { VoiceLab(handler, this::say) { voiceStatus.text = it + "\n" + voice.clipSummary() } }
 
     private val logLines = ArrayDeque<String>()
 
