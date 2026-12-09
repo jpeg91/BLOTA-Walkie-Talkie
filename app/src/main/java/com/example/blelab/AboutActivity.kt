@@ -61,13 +61,13 @@ class AboutActivity : Activity() {
 
         // ---- part 1: plain language
         root.addView(card("What it does") {
-            p("BT Walkie-Talkie turns Android devices into walkie-talkies. No network, no internet, no pairing. Just voice on the air.")
+            p("BT Walkie-Talkie turns ordinary phones into walkie-talkies.")
             p("Pick a channel number, hold the big button and speak. Everyone nearby who is " +
                 "listening on the same channel hears you, live, a moment later. When you let go " +
                 "they hear a short beep, so they know you have finished.")
             p("You do not need a mobile signal, Wi-Fi, an account or an internet connection. " +
                 "It works in a field, on a campsite, in a basement, or anywhere your phones can " +
-                "reach each other by sending and listening for Bluetooth device advertising packes.")
+                "reach each other by Bluetooth.")
         })
 
         root.addView(card("What it does differently") {
@@ -86,21 +86,21 @@ class AboutActivity : Activity() {
                 "possible, and has been tested on phones as old as Android 7.")
         })
 
-        root.addView(card("Why?") {
+        root.addView(card("Why that is a feat") {
             p("Bluetooth was never designed for this.")
             p("The only part of Bluetooth that can send to many phones at once, without " +
                 "pairing, is called advertising. These are the tiny \"I am here\" " +
                 "announcements that phones, earbuds and fitness trackers send out all day. " +
-                "Each announcement can carry only 27 bytes of our own data (whilst maintaining legacy support)" +
-             "That is less than one line of a text message.")
+                "Each announcement can carry only 27 bytes of our own data. That is less than " +
+                "one line of a text message.")
             p("Speech normally needs thousands of bytes every second. So the app squeezes your " +
-                "voice with a speech compressor called Codec 2, down to somewhere " +
+                "voice with a special speech compressor called Codec 2, down to somewhere " +
                 "between about 90 and 300 bytes a second, chops it into small pieces, and " +
                 "sends several pieces every second, each one inside a Bluetooth announcement. " +
                 "Other phones catch the pieces, put them back in order and turn them into " +
                 "sound again.")
             p("Making that work on everyday phones, with no special hardware and no pairing, " +
-                "using a feature that was meant for something else, is the tricky part.")
+                "using a feature that was meant for something else, is the clever part.")
             p("The price is honest: the voice sounds a bit like a robot on a radio, and it " +
                 "crackles or drops out when packets go missing, much like a real radio at the " +
                 "edge of its range.")
