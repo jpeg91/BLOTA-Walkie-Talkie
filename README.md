@@ -7,7 +7,7 @@ The repository contains one app (one APK, one launcher icon):
 - **BT Walkie-Talkie**: the real app. Hold a button to talk, release to end.
 - **BLE Lab** (the "test bed"): a measurement and listening toolkit, opened from the walkie-talkie screen, used to find out what real phones can do with advertising-based audio. It produced the numbers the design is built on.
 
-> **Status.** The walkie-talkie works between real phones (voice comes through on both ends, also with the Android 7 phone). Quality at the default setting is low but legible; better quality modes, parallel advertising sets and a receiver reorder hold are built and being tested. The most recent changes (reorder hold, Big Test schedule v5) were delivered but not yet reported as built. See `docs/PROJECT_STATUS.md` for the detailed hand-off notes.
+> **Status.** The walkie-talkie works between real phones (voice comes through on both ends, also with the Android 7 phone). Defaults are now 1200 quality, 2 interleaved parallel sets and a 100 ms receiver reorder hold, chosen from the v5 Big Test. A large set of optional extras (mic clean-up, smarter playback, replay, busy light and talk lockout, signal meter, audio focus, hands-free VOX, improved file audio, an A/B listening tool and a tidier screen) is built and in CI but has not yet been listened to on the phones. See `docs/PROJECT_STATUS.md` for the current state and next steps.
 
 ---
 
@@ -42,18 +42,25 @@ Settings on the screen:
 
 | Setting | Meaning |
 |---|---|
-| Send quality | 700C (default, most reliable), 1200, 1600, or 2400 (experimental). Only the sender chooses; listeners follow the mode in each packet. |
-| Parallel sets | 1 (normal); 2 or 3 sets that each send every packet (redundant); 2 or 3 sets that take turns (interleaved). Sender only. Needs Android 8+ and multi-advertisement support; other phones use 1 set (the log says so). |
-| Start delay (0, 100, 200, 300, 400 ms; default 200) | How long the first packet of a transmission is held before playback starts. |
+| Send quality | 700C (most reliable), 1200 (default), 1600, or 2400 (experimental). Only the sender chooses; listeners follow the mode in each packet. |
+| Parallel sets | 1; 2 or 3 sets that each send every packet (redundant); 2 or 3 sets that take turns (interleaved; 2 interleaved is the default). Sender only. Needs Android 8+ and multi-advertisement support; other phones use 1 set (the log says so). |
+| Start delay (auto, or 0, 100, 200, 300, 400 ms; default 200 ms fixed) | How long the first packet of a transmission is held before playback starts. **Auto** grows by 60 ms after a transmission that ran dry and shrinks by 10 ms after a clean one (100-400 ms; Android 7+). |
 | Reorder hold (off, 100, 150, 200, 250 ms; default 100) | How long a packet that arrives ahead of a missing one waits for it, so out-of-order packets are played in order. |
 | Fill dropouts with the previous audio | When a packet is missed, play a quieter repeat of the previous one instead of silence. |
+| Smooth timing | Stretches a packet by a pitch period or two when little audio is buffered, and squeezes it when a lot is, so late packets cause fewer gaps. Off by default. |
+| Talk lockout | Refuses to start talking (hold-to-talk, lock talk, file broadcast) while someone else is being received. Off by default. |
+| Microphone clean-up | Three checkboxes, all off by default: the phone's noise suppression and automatic gain control (only if the phone has them), and a 120 Hz high-pass filter. |
+| Hands-free (VOX) | Talks when you speak. Always starts off; works only while the screen is showing; learns the background noise, sends 200 ms of pre-roll and ends after 1.2 s of quiet. Sensitivity low / medium / high. It never arms while receiving or while the speaker is playing. |
+| Other audio | Leave alone, lower, or pause other apps' audio while a transmission plays (audio focus; how an app reacts is up to the app). |
+| Replay last transmission | Plays the last heard transmission again (up to 2 minutes, kept in memory). |
 | Keep listening in the background | Starts a foreground service (with a notification) so the phone keeps listening with the screen off or the app closed. Off by default. On Android 13+ the app asks for notification permission when you tick it. |
 | Hold a CPU wake lock | While listening in the background, keeps the CPU awake (more reliable, uses more battery). On by default. |
 | Roger beep volume (0-100%, default 45) | Level of the end-of-transmission beep on the receiving phone; plays a sample when you release the slider. |
 | Broadcast an audio file | **Choose audio file...** (any format Android can decode, up to 20 minutes), then **Broadcast file** / **Stop broadcast**, with a **Loop ON/OFF** toggle. The file is converted to 8 kHz mono and sent through the same codec in real time. Receivers get the roger beep when a non-looping file ends. |
+| Improve file audio | For audio file broadcast: clean low-pass resampling, 120 Hz high-pass, level matching and a soft limiter. Off by default; changing it re-decodes the loaded file. |
 | Open test bed (BLE Lab) | Opens the lab screens. Listening and talking pause while it is open and listening resumes when you come back. |
 
-The screen also shows packets sent and received, missed packets (estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after we had played on), last signal strength, and the mode being received. Each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
+The top of the screen has a **channel busy light** (red while receiving, green when clear, blue while transmitting) and a **signal-strength meter**; after each received transmission the log gives packets, estimated missed and the average and range of signal strength in dBm (useful for range tests). The screen is grouped into cards and foldable sections (tap a heading to fold it). It also shows packets sent and received, missed packets (estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after we had played on), last signal strength, and the mode being received. Each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
 
 How it behaves:
 
@@ -193,17 +200,19 @@ Over-the-air listening notes so far: 700C is legible but low quality; the higher
 │       ├── AndroidManifest.xml      WalkieActivity (launcher), MainActivity (BLE Lab, no icon), ListenService
 │       ├── cpp/codec2_jni.c         JNI bridge to the Codec 2 C library
 │       └── java/com/example/blelab/
-│           ├── WalkieActivity.kt    walkie-talkie screen
+│           ├── WalkieActivity.kt    walkie-talkie screen (cards, foldable groups)
 │           ├── WalkieCore.kt        shared receiver, settings, service control, loaded audio file
 │           ├── ListenService.kt     foreground service for background listening
 │           ├── WalkieTx.kt          transmit engine (microphone or file, Codec 2, packets, advertising)
-│           ├── WalkieRx.kt          receive engine (scanner, de-dupe, reorder hold, decode, playback)
+│           ├── WalkieRx.kt          receive engine (scanner, de-dupe, reorder hold, decode, playback, replay, audio focus)
+│           ├── TimeStretch.kt       pitch-period add/remove used by smooth timing
+│           ├── Vox.kt               hands-free mode (mic level trigger, pre-roll) and its frame source
 │           ├── WalkieProtocol.kt    packet format v2 constants and helpers
 │           ├── InterleaveTx.kt      advertising sets that take turns
-│           ├── AudioImport.kt       audio file decoding and real-time file source
+│           ├── AudioImport.kt       audio file decoding (optional clean resampling and level matching) and real-time file source
 │           ├── MainActivity.kt      BLE Lab screen (manual TX/RX, Big Test controls, Voice Lab UI)
 │           ├── BigTest.kt           automatic test sequence, report carousel, reorder replay
-│           ├── VoiceLab.kt          record, codec, simulated packet loss, playback
+│           ├── VoiceLab.kt          A/B recorder, codec, simulated packet loss, playback
 │           └── Codecs.kt            SpeechCodec interface, BitPack, test codec, Codec 2 JNI wrapper
 ├── build.gradle.kts, settings.gradle.kts, gradle.properties
 └── README.md
@@ -292,7 +301,7 @@ For each step the receiver report has the plain loss figure plus a line **"walki
 
 ### Voice Lab (no Bluetooth)
 
-Record 5 s, pick a codec and packet length, set a simulated packet-loss rate (0-50%), optionally fill lost packets with the previous audio, and play the result. The status line shows bytes per packet and whether they fit the legacy audio budget. The packet length options are rounded down to whole codec frames. Codec options: a test mu-law codec (64 kbps, too big for BLE) and, when the native library is present, Codec 2 700C, 1200, 1300, 1600 and 3200.
+Two clip slots, **A** and **B**, make this an A/B listening tool. Record each (5 s) with its own microphone clean-up choices (noise suppression, automatic gain control, high-pass; the status line shows which the phone actually had), or make B from A with **B = A with high-pass** for a fair comparison on one recording. **A then B via codec** plays both through the same codec, packet length and the same dropped packets. Pick a codec and packet length, set a simulated packet-loss rate (0-50%), optionally fill lost packets with the previous audio, and play the result. The status line shows bytes per packet and whether they fit the legacy audio budget. The packet length options are rounded down to whole codec frames. Codec options: a test mu-law codec (64 kbps, too big for BLE) and, when the native library is present, Codec 2 700C, 1200, 1300, 1600 and 3200.
 
 ---
 
@@ -345,14 +354,15 @@ Record 5 s, pick a codec and packet length, set a simulated packet-loss rate (0-
 
 Not decided; raise with the owner before building.
 
-1. Which quality / parallel-sets / reorder-hold combination should be the default (pending listening tests and the v5 Big Test results).
+1. Whether the new defaults (1200, 2 interleaved, hold 100 ms) hold up by ear and at range; 700C (280 ms) has no multi-set rows in the Big Test yet (schedule v6 offered).
 2. A Modern mode using BLE 5 extended advertising (up to 255 bytes per packet, better audio), once a second phone that supports it is available to test against.
-3. Silence versus previous-audio fill for dropouts, and the default start delay.
+3. Better loss concealment (repeat the last pitch period with a fade), an optional noise gate before the codec, send-side and receive-side level evening; silence versus previous-audio fill, and the default start delay.
 4. Periodic advertising as an alternative transport.
 5. Root-level options (shorter advertising intervals); deliberately postponed.
 6. Other transports (Wi-Fi Aware, Wi-Fi multicast) behind the same interface.
 7. App identity: final package name and app name; a Gradle wrapper; updating GitHub Actions to current major versions (the log warns that `setup-java@v4` and Node 20 are deprecated).
 8. Repository licence.
+9. Backlog of smaller ideas: hardware PTT (volume keys, headset button, quick-settings tile), speaker/earpiece routing, several channels with a priority channel, JVM unit tests in CI, a stable signing key, a build stamp on screen, a share button for the Big Test report, a short text/alert packet (needs a header change), and VOX with the screen off (needs a microphone foreground service).
 
 ---
 
