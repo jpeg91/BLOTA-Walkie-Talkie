@@ -51,6 +51,11 @@
             android:name=".MainActivity"
             android:label="BLE Lab"
             android:exported="false" />
+        <!-- About page: what the app does, how it works, licences -->
+        <activity
+            android:name=".AboutActivity"
+            android:label="About"
+            android:exported="false" />
         <service
             android:name=".ListenService"
             android:exported="false"
