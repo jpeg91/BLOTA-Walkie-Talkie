@@ -1,740 +1,482 @@
 package com.example.blelab
 
-import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
-import android.content.res.ColorStateList
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
+import android.text.util.Linkify
+import android.util.TypedValue
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.View
-import android.view.WindowManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
-import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
-import android.widget.ToggleButton
 
 /**
- * The walkie-talkie. Hold the big button to talk; everyone listening on the same channel hears you.
- * Nothing is paired, nothing goes through a server, and there is no way to tell who is talking.
+ * The About screen: what the app does and why it matters (plain language), then a detailed
+ * "How it works", then licences and thanks, then the dedication.
+ * It is text only and needs no permissions.
  */
-@SuppressLint("MissingPermission", "ClickableViewAccessibility")
-class WalkieActivity : Activity() {
-
-    private val handler = Handler(Looper.getMainLooper())
-
-    private lateinit var statusView: TextView
-    private lateinit var channelView: TextView
-    private lateinit var statsView: TextView
-    private lateinit var logView: TextView
-    private lateinit var pttButton: Button
-    private lateinit var listenButton: Button
-    private lateinit var lockButton: Button
-    private lateinit var fileButton: Button
-    private lateinit var fileLabel: TextView
-    private lateinit var replayButton: Button
-    private lateinit var busyView: TextView
-    private lateinit var signalView: TextView
-    private lateinit var signalBar: ProgressBar
-    private lateinit var voxBox: CheckBox
-
-    private var channel = 1
-    @Volatile
-    private var txMode = M_NONE
-    private var resumeListening = false
-    private val jitterChoices = listOf(0, 100, 200, 300, 400)
-
-    // the receiver lives in WalkieCore so it can keep listening when this screen is gone
-    private val rx: WalkieRx get() = WalkieCore.rx
-
-    private val tx: WalkieTx by lazy {
-        WalkieTx(WalkieCore.adapter, handler, this::say) {
-            if (!tx.isTalking()) {
-                txMode = M_NONE
-                rx.muted = false
-                if (::voxBox.isInitialized && voxBox.isChecked && !vox.isRunning) startVox()
-            }
-            updateTxButtons()
-        }
-    }
-
-    // hands-free mode: only ever on after the user ticks the box, and only while this screen is showing
-    private val vox: VoxController by lazy {
-        VoxController(
-            handler,
-            { txMode == M_NONE && !tx.isTalking() && !rx.isReceiving && !rx.speakerActive },
-            { src -> voxTriggered(src) },
-            this::say
-        )
-    }
-
-    private val ui = object : Runnable {
-        override fun run() {
-            refreshUi()
-            handler.postDelayed(this, 250)
-        }
-    }
-
-    // ------------------------------------------------------------ UI
+class AboutActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WalkieCore.init(this)
-        channel = rx.currentChannel.coerceIn(0, WalkieProtocol.MAX_CHANNEL)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(12), dp(12), dp(24))
+            setPadding(dp(12), dp(12), dp(12), dp(32))
         }
 
-        fun button(label: String, onClick: () -> Unit) = Button(this).apply {
-            text = label
+        // ---- top bar
+        val back = Button(this).apply {
+            text = "Back"
             isAllCaps = false
             setTextColor(ACCENT)
-            background = RippleDrawable(
-                ColorStateList.valueOf(0x331B5FC4),
-                rounded(TONAL, 10),
-                null
-            )
-            setOnClickListener { onClick() }
+            background = rounded(TONAL, 10)
+            setOnClickListener { finish() }
         }
-
-        fun row(vararg views: View) = LinearLayout(this).apply {
+        val title = TextView(this).apply {
+            text = "About BT Walkie-Talkie"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, 0, 0)
+        }
+        root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            views.forEach { addView(it) }
-        }
-
-        statusView = TextView(this).apply {
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-            text = "starting..."
-        }
-
-        channelView = TextView(this).apply {
-            textSize = 30f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
-            gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val minus = button("-") { changeChannel(-1) }.apply {
-            textSize = 22f
-            layoutParams = LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        val plus = button("+") { changeChannel(1) }.apply {
-            textSize = 22f
-            layoutParams = LinearLayout.LayoutParams(dp(72), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-
-        pttButton = Button(this).apply {
-            text = "HOLD TO TALK"
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            background = rounded(ACCENT, 28)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
-            ).apply { topMargin = dp(10); bottomMargin = dp(10) }
-            setOnTouchListener { _, ev ->
-                when (ev.action) {
-                    MotionEvent.ACTION_DOWN -> when (txMode) {
-                        M_NONE -> beginTx(M_HOLD, null)
-                        M_LOCK -> endTx() // pressing the big button ends a locked transmission
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (txMode == M_HOLD) endTx()
-                }
-                true
-            }
-        }
-
-        listenButton = button("Start listening") { toggleListening() }
-
-        val qualitySpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@WalkieActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                WalkieProtocol.MODE_LABELS.map { "Send quality: $it" }
-            )
-            setSelection(WalkieCore.qualityIndex)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.qualityIndex = pos
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-
-        val setsSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@WalkieActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                WalkieCore.SETS_LABELS
-            )
-            setSelection(WalkieCore.setsChoice)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.setsChoice = pos
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-
-        val holdSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@WalkieActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                WalkieCore.REORDER_CHOICES.map { if (it == 0) "Reorder hold: off" else "Reorder hold: $it ms" }
-            )
-            setSelection(WalkieCore.REORDER_CHOICES.indexOf(WalkieCore.reorderHoldMs).coerceAtLeast(0))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.reorderHoldMs = WalkieCore.REORDER_CHOICES[pos]
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-
-        val jitterSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@WalkieActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                listOf("Start delay: auto (adapts)") + jitterChoices.map { "$it ms start delay" }
-            )
-            setSelection(if (WalkieCore.autoDelay) 0 else jitterChoices.indexOf(rx.jitterMs).coerceAtLeast(0) + 1)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.autoDelay = pos == 0
-                    if (pos > 0) rx.jitterMs = jitterChoices[pos - 1]
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-        busyView = TextView(this).apply {
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            text = "..."
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        signalBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        signalView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(MUTED)
-        }
-        val lockoutBox = CheckBox(this).apply {
-            text = "talk lockout: do not start talking while someone else is talking"
-            isChecked = WalkieCore.talkLockout
-            setOnCheckedChangeListener { _, checked -> WalkieCore.talkLockout = checked }
-        }
-        val focusSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@WalkieActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                listOf(
-                    "Other audio: leave alone",
-                    "Other audio: lower while receiving",
-                    "Other audio: pause while receiving"
-                )
-            )
-            setSelection(WalkieCore.focusMode)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.focusMode = pos
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-        voxBox = CheckBox(this).apply {
-            text = "hands-free (VOX): talks when you speak. Starts off each time; works only while this screen is showing"
-            isChecked = false
-            setOnCheckedChangeListener { box, checked ->
-                if (!checked) {
-                    vox.stop()
-                } else if (!ready()) {
-                    box.isChecked = false
-                } else {
-                    say("VOX on: it will transmit whenever it hears you on channel $channel")
-                    if (txMode == M_NONE) startVox()
-                }
-            }
-        }
-        val voxSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@WalkieActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                listOf(
-                    "VOX sensitivity: low (loud voice)",
-                    "VOX sensitivity: medium",
-                    "VOX sensitivity: high (quiet voice)"
-                )
-            )
-            setSelection(WalkieCore.voxSensitivity)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    WalkieCore.voxSensitivity = pos
-                    vox.sensitivity = pos
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
-            }
-        }
-        val fillBox = CheckBox(this).apply {
-            text = "fill dropouts with the previous audio (instead of silence)"
-            isChecked = rx.fillWithPrevious
-            setOnCheckedChangeListener { _, checked -> rx.fillWithPrevious = checked }
-        }
-        val smoothBox = CheckBox(this).apply {
-            text = "smooth timing (stretch or squeeze speech slightly to avoid gaps)"
-            isChecked = WalkieCore.smoothTiming
-            setOnCheckedChangeListener { _, checked -> WalkieCore.smoothTiming = checked }
-        }
-        val nsBox = CheckBox(this).apply {
-            text = "mic: noise suppression (if the phone has it)"
-            isChecked = WalkieCore.micNoiseSuppress
-            setOnCheckedChangeListener { _, checked -> WalkieCore.micNoiseSuppress = checked }
-        }
-        val agcBox = CheckBox(this).apply {
-            text = "mic: automatic gain control (if the phone has it)"
-            isChecked = WalkieCore.micAutoGain
-            setOnCheckedChangeListener { _, checked -> WalkieCore.micAutoGain = checked }
-        }
-        val hpBox = CheckBox(this).apply {
-            text = "mic: high-pass filter (cuts rumble below 120 Hz)"
-            isChecked = WalkieCore.micHighPass
-            setOnCheckedChangeListener { _, checked -> WalkieCore.micHighPass = checked }
-        }
-        replayButton = button("Replay last transmission") { toggleReplay() }
-        val bgBox = CheckBox(this).apply {
-            text = "keep listening in the background (screen off; shows a notification)"
-            isChecked = WalkieCore.backgroundListening
-            setOnCheckedChangeListener { _, checked ->
-                WalkieCore.backgroundListening = checked
-                if (checked && Build.VERSION.SDK_INT >= 33 &&
-                    this@WalkieActivity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    this@WalkieActivity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
-                }
-                WalkieCore.syncService(this@WalkieActivity)
-            }
-        }
-
-        lockButton = button("Lock talk on") { toggleLock() }
-        val wakeBox = CheckBox(this).apply {
-            text = "hold a CPU wake lock while listening in the background (more reliable, uses more battery)"
-            isChecked = WalkieCore.holdWakeLock
-            setOnCheckedChangeListener { _, checked ->
-                WalkieCore.holdWakeLock = checked
-                WalkieCore.syncService(this@WalkieActivity)
-            }
-        }
-        val beepLabel = TextView(this).apply { text = "Roger beep volume: ${WalkieCore.beepPercent}%" }
-        val beepBar = SeekBar(this).apply {
-            max = 100
-            progress = WalkieCore.beepPercent
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
-                    WalkieCore.beepPercent = value
-                    beepLabel.text = "Roger beep volume: $value%"
-                }
-
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-
-                override fun onStopTrackingTouch(sb: SeekBar?) {
-                    rx.previewBeep()
-                }
-            })
-        }
-        val pickButton = button("Choose audio file...") { pickAudio() }
-        fileLabel = TextView(this).apply { text = fileLabelText() }
-        fileButton = button("Broadcast file") { toggleFile() }
-        val enhanceBox = CheckBox(this).apply {
-            text = "improve file audio (clean resampling, level matching)"
-            isChecked = WalkieCore.enhanceFile
-            setOnCheckedChangeListener { _, checked ->
-                WalkieCore.enhanceFile = checked
-                val u = WalkieCore.loadedUri
-                if (u != null && !tx.isTalking()) loadFile(u) // re-decode the loaded file the new way
-            }
-        }
-        val loopToggle = ToggleButton(this).apply {
-            textOn = "Loop: ON"
-            textOff = "Loop: OFF"
-            isChecked = WalkieCore.loopFile
-            setOnCheckedChangeListener { _, checked -> WalkieCore.loopFile = checked }
-        }
-        val testBedButton = button("Open test bed (BLE Lab)") { openTestBed() }
-
-        statsView = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 12f
-        }
-        logView = TextView(this).apply {
-            typeface = Typeface.MONOSPACE
-            textSize = 11f
-        }
-
-        // everything that was on this screen is still here, just grouped; tap a heading to fold a group
-        lockButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        replayButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        fileButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        loopToggle.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-
-        root.addView(card().apply {
-            addView(statusView)
-            addView(busyView)
-            addView(signalBar)
-            addView(signalView)
+            addView(back)
+            addView(title)
         })
-        root.addView(card().apply {
-            addView(TextView(this@WalkieActivity).apply {
-                text = "CHANNEL"
-                textSize = 12f
-                letterSpacing = 0.1f
-                setTextColor(MUTED)
-            })
-            addView(row(minus, channelView, plus))
-            addView(pttButton)
-            addView(row(lockButton, replayButton))
+        root.addView(muted("Version " + versionName()).also {
+            (it.layoutParams as LinearLayout.LayoutParams).topMargin = dp(6)
         })
-        root.addView(section("Listening", listenButton, bgBox, wakeBox))
-        root.addView(section("Sending", qualitySpinner, setsSpinner, lockoutBox))
-        root.addView(section("Microphone", nsBox, agcBox, hpBox))
-        root.addView(section("Hands-free (VOX)", voxBox, voxSpinner))
-        root.addView(section("Receiving and playback", jitterSpinner, holdSpinner, fillBox, smoothBox, focusSpinner, beepLabel, beepBar))
-        root.addView(section("Broadcast an audio file", pickButton, fileLabel, row(fileButton, loopToggle), enhanceBox))
-        root.addView(section("Stats", statsView))
-        root.addView(section("Log", logView))
-        root.addView(section("Tools", testBedButton))
+
+        // ---- part 1: plain language
+        root.addView(card("What it does") {
+            p("BT Walkie-Talkie turns ordinary  Android devices into Walkie Talkies)"
+            p("Pick a channel number, hold the big button and speak. Everyone nearby who is " +
+                "listening on the same channel hears you, live, a moment later. When you let go " +
+                "they hear a short beep, so they know you have finished.")
+            p("You do not need a mobile signal, Wi-Fi, an account or an internet connection. " +
+                "It works in a field, on a campsite, in a basement, or anywhere your phones can " +
+                "reach each other by Bluetooth.")
+        })
+
+        root.addView(card("What it does differently") {
+            bullet("No pairing. ", "Normal Bluetooth audio needs two devices to be paired " +
+                "one-to-one first. Here nobody pairs with anybody. Open the app, choose the " +
+                "same channel as your friends, and talk.")
+            bullet("One to many. ", "One person talking reaches every listener in range at " +
+                "the same time, just like a real radio channel. The app does not set a limit " +
+                "on how many can listen.")
+            bullet("No server, no internet. ", "Your voice goes straight from phone to phone " +
+                "through the air. Nothing is sent to a company, a cloud or anyone's computer. " +
+                "The app does not even ask for internet permission.")
+            bullet("Nothing to set up. ", "No accounts, no names, no friend lists. Like a " +
+                "real radio: a channel, a button, and whoever is listening.")
+            bullet("Happy on older phones. ", "It was built to work on as many phones as " +
+                "possible, and has been tested on phones as old as Android 7.")
+        })
+
+        root.addView(card("Why that is a feat") {
+            p("Bluetooth was never designed for this.")
+            p("The only part of Bluetooth that can send to many phones at once, without " +
+                "pairing, is called advertising. These are the tiny \"I am here\" " +
+                "announcements that phones, earbuds and fitness trackers send out all day. " +
+                "Each announcement can carry only 27 bytes of our own data. That is less than " +
+                "one line of a text message.")
+            p("Speech normally needs thousands of bytes every second. So the app squeezes your " +
+                "voice with a special speech compressor called Codec 2, down to somewhere " +
+                "between about 90 and 300 bytes a second, chops it into small pieces, and " +
+                "sends several pieces every second, each one inside a Bluetooth announcement. " +
+                "Other phones catch the pieces, put them back in order and turn them into " +
+                "sound again.")
+            p("Making that work on everyday phones, with no special hardware and no pairing, " +
+                "using a feature that was meant for something else, is the clever part.")
+            p("The price is honest: the voice sounds a bit like a robot on a radio, and it " +
+                "crackles or drops out when packets go missing, much like a real radio at the " +
+                "edge of its range.")
+        })
+
+        // ---- part 2: how it works
+        root.addView(heading("How it works"))
+        root.addView(muted("The detailed version. Skip it if you just want to talk."))
+
+        root.addView(card("The big picture") {
+            sub("Sending")
+            code("microphone\n  -> 8,000 samples a second\n  -> optional clean-up\n" +
+                "  -> Codec 2 compression\n  -> 27-byte packets\n  -> Bluetooth advertising")
+            sub("Receiving")
+            code("Bluetooth scanner\n  -> channel check\n  -> duplicates removed\n" +
+                "  -> put back in order\n  -> short start delay\n  -> Codec 2 decoding\n  -> speaker")
+            p("The same phone does both jobs. While you are talking, the receiving side is " +
+                "muted, so the phone never hears and re-sends its own voice.")
+        })
+
+        root.addView(card("Bluetooth advertising") {
+            p("A Bluetooth Low Energy advertisement is a short broadcast message. It is not " +
+                "addressed to anyone and nothing replies to it. Any phone that is scanning " +
+                "can read it. That is exactly the behaviour of a radio channel, which is why " +
+                "it was chosen.")
+            p("The message goes in a field called Manufacturer Specific Data, tagged with the " +
+                "ID 0xFFFF, a value normally used for testing that no company owns. Tagging " +
+                "it lets the receiving phone's Bluetooth chip throw away everything else in " +
+                "the air before the app ever sees it.")
+            p("A classic (\"legacy\") advertisement is 31 bytes in total. After the labels " +
+                "that say what the data is, 27 bytes are left for the app. Newer phones can " +
+                "send much bigger \"extended\" advertisements, but many phones cannot, " +
+                "including both of the phones this was developed on. Working on as many " +
+                "phones as possible came first, so the app uses the older kind that every " +
+                "Bluetooth Low Energy phone can send. A future mode could use the bigger kind " +
+                "for better sound on phones that support it.")
+        })
+
+        root.addView(card("Squeezing speech: Codec 2") {
+            p("The microphone is read 8,000 times a second, which is telephone quality and " +
+                "plenty for speech.")
+            p("Codec 2 is an open-source speech compressor written for amateur radio. Instead " +
+                "of storing the sound wave, it measures how the voice is made: how high the " +
+                "pitch is, how loud it is, and the shape of the throat and mouth. It sends " +
+                "only those numbers, in tiny chunks of 20 or 40 thousandths of a second called " +
+                "frames. The listening phone rebuilds a voice from the numbers. That is why " +
+                "the result sounds a little robotic, and why music sounds poor: the codec " +
+                "only knows how to describe a human voice.")
+            p("There are four quality settings. Each packet has room for 200 bits of audio, " +
+                "so a better setting, which needs more bits for each moment of speech, fits " +
+                "less speech into a packet. That means more packets a second:")
+            code("700C   7 frames   280 ms of speech per packet\n" +
+                "1200   4 frames   160 ms\n" +
+                "1600   3 frames   120 ms\n" +
+                "2400   4 frames    80 ms   (experimental)")
+            p("Better sound therefore costs more packets a second, and the Bluetooth radio " +
+                "can only send so many. That is the central trade-off of the whole app.")
+        })
+
+        root.addView(card("The packet") {
+            p("Every packet is exactly 27 bytes:")
+            code("byte 1      channel (5 bits, 0 to 31)\n" +
+                "            quality (2 bits)\n" +
+                "            end-of-talk flag (1 bit)\n" +
+                "byte 2      sequence number, 0 to 255,\n" +
+                "            counting round and round\n" +
+                "bytes 3-27  25 bytes of compressed audio")
+            p("The channel lets listeners ignore other channels. The quality travels in every " +
+                "packet, so a listener automatically follows whatever the sender chose. The " +
+                "sequence number is how the receiver spots repeats, missing packets and " +
+                "packets that arrived in the wrong order. The end-of-talk flag is what " +
+                "triggers the beep.")
+            p("There is deliberately no sender name, no acknowledgement, no error correction " +
+                "and no encryption. It behaves like a shared analogue radio channel.")
+        })
+
+        root.addView(card("Sending") {
+            p("While you hold the button, a background thread reads the microphone in small " +
+                "pieces, compresses them with Codec 2, gathers enough frames for one packet " +
+                "and hands it to Bluetooth. The advertisement is updated for every new " +
+                "packet. On Android 8 and newer this is done in place. On older versions the " +
+                "advertisement has to be stopped and started again, which is slower and one " +
+                "reason older phones make weaker senders. They still work well as receivers.")
+            p("Android will not send an advertisement more often than about every 100 " +
+                "milliseconds, and in our measurements one advertisement delivered at most " +
+                "about 6 or 7 different packets a second to a listener. That is too slow for " +
+                "the better quality settings, and any lost packet is simply gone.")
+            p("The fix is parallel sets. Android 8 and newer can run several advertisements " +
+                "at once. The app can use them in two ways:")
+            bullet("Redundant: ", "every set sends every packet. If a listener misses one, " +
+                "it may catch another copy.")
+            bullet("Interleaved: ", "the sets take turns, so more different packets get on " +
+                "the air each second. This allows faster, better-sounding settings, but " +
+                "packets can arrive in a jumbled order, which the receiver puts right.")
+            p("When you let go, the last packet is marked as the end of the transmission and " +
+                "is sent on every set, and the advertisement is kept going for a moment so " +
+                "listeners are sure to catch it.")
+        })
+
+        root.addView(card("Receiving") {
+            p("The scanner runs in its fastest mode and asks the phone's Bluetooth chip to pass " +
+                "up only packets that carry the app's ID and your current channel. Everything " +
+                "else is dropped in hardware, which saves battery.")
+            p("Radio is messy, so each packet then goes through a short pipeline:")
+            bullet("Duplicates. ", "A listener often hears the same packet twice, so the " +
+                "app remembers the last 128 sequence numbers and throws away repeats.")
+            bullet("Reorder hold. ", "If packet 7 arrives before packet 6, the app waits a " +
+                "short time (100 milliseconds by default) for 6 to turn up, then plays them " +
+                "in the right order. If 6 never comes, it gives up on it.")
+            bullet("Filling gaps. ", "A missing packet is covered with silence, or if you " +
+                "choose, a quieter repeat of the previous sound. The app covers up to three " +
+                "missing packets in a row.")
+            bullet("Start delay. ", "When someone starts talking, playback is held back a " +
+                "little so a late packet does not cause a hole. A longer delay is smoother " +
+                "but adds lag. In auto mode the delay grows after a transmission that ran " +
+                "dry and shrinks after a clean one.")
+            bullet("Smooth timing. ", "An optional trick: if the stored sound is running " +
+                "low, the app stretches the speech very slightly, and if too much builds " +
+                "up it squeezes it, by adding or removing one or two pitch cycles at a " +
+                "time, which is hard to hear.")
+            p("The audio is then decoded in whatever quality the packets say and played " +
+                "through the speaker. If nothing has been heard for one and a half seconds, " +
+                "the app decides the talker has finished, in case the final packet was lost. " +
+                "When a transmission ends, the receiving phone plays the roger beep itself; " +
+                "the beep is not sent over the air.")
+        })
+
+        root.addView(card("The extras") {
+            bullet("Channel busy light. ", "Red while someone is being received, green when " +
+                "the channel is clear. Optionally it also stops you talking over them.")
+            bullet("Signal meter. ", "Shows how strong the sender's signal is, in dBm. Closer " +
+                "to zero is stronger; -60 is strong and -85 is weak.")
+            bullet("Hands-free (VOX). ", "Listens to the microphone, learns the background " +
+                "noise for half a second, and starts sending when you speak. It keeps 200 " +
+                "milliseconds of sound from just before you spoke so your first word is not " +
+                "cut off, and stops after 1.2 seconds of quiet. Android does not let an app " +
+                "use the microphone when its screen is not showing, so it only works while " +
+                "the app is on screen.")
+            bullet("Microphone clean-up. ", "Optional noise suppression and automatic volume " +
+                "from the phone itself (if it has them), plus a filter that removes " +
+                "rumble below 120 Hz.")
+            bullet("Other audio. ", "Can lower or pause music while someone is talking, and " +
+                "bring it back afterwards.")
+            bullet("Listening in the background. ", "Runs as a Foreground Service, which is " +
+                "Android's way of letting an app keep working with the screen off. That " +
+                "requires a notification. An optional wake lock stops the phone's processor " +
+                "from sleeping, which is more reliable but uses more battery.")
+            bullet("Broadcast an audio file. ", "Reads any audio file Android can play, " +
+                "converts it to 8,000 samples a second, and sends it through the same " +
+                "codec in real time, optionally on a loop. Speech works well; music will " +
+                "not.")
+            bullet("Replay. ", "Keeps the last transmission you heard, up to two minutes, " +
+                "so you can hear it again.")
+        })
+
+        root.addView(card("Things to know") {
+            bullet("Anyone can listen. ", "There is no encryption and no password. Anyone " +
+                "with this app, on your channel and in range, hears you. Channels are " +
+                "for tidiness, not privacy.")
+            bullet("You cannot tell who is talking, ", "and if two people talk at once, " +
+                "it will sound garbled, as on any radio.")
+            bullet("Nobody confirms they heard you. ", "There is no reply from the " +
+                "listeners, so you cannot know who received what.")
+            bullet("Range is modest. ", "Bluetooth is a short-range radio. Expect tens of " +
+                "metres in the open and less indoors. Walls, bodies and busy 2.4 GHz " +
+                "airwaves (Wi-Fi, microwave ovens) all reduce it.")
+            bullet("Do not rely on it for emergencies or safety. ", "It is an experimental " +
+                "app with no guarantee that anyone hears you.")
+            bullet("Same version on every phone. ", "If the packet layout changes between " +
+                "versions, old and new builds cannot hear each other.")
+            bullet("Permissions. ", "Nearby devices (or on Android 6 to 11, Location, which " +
+                "Android requires for any Bluetooth scanning) and the microphone. The app " +
+                "does not read your location and has no internet permission.")
+        })
+
+        // ---- part 3: licences and thanks
+        root.addView(heading("Licences and thanks"))
+        root.addView(card("Codec 2") {
+            p("The voice compression is Codec 2, by David Rowe and the Codec 2 contributors. " +
+                "It is free software under the GNU Lesser General Public License, version 2.1 " +
+                "(LGPL 2.1).")
+            link("https://github.com/drowe67/codec2")
+            p("The app is built with a fixed, recorded version of the Codec 2 source and the " +
+                "result is linked into the app. The LGPL lets anyone use and share Codec 2, " +
+                "and gives you the right to its source code and to swap in a different " +
+                "version. The exact version used is recorded in the app's build script. " +
+                "(This is a plain summary, not legal advice.)")
+        })
+        root.addView(card("Android and the tools") {
+            bullet("Android Open Source Project. ", "The system this app runs on and the " +
+                "Bluetooth, audio and screen features it uses. Apache License 2.0.")
+            bullet("Kotlin. ", "The language the app is written in, by JetBrains. " +
+                "Apache License 2.0.")
+            bullet("Gradle. ", "The build system. Apache License 2.0.")
+            bullet("Android NDK. ", "The toolkit used to compile Codec 2 for phones.")
+            bullet("GitHub and GitHub Actions. ", "Where the code lives and where every " +
+                "version of the app is built.")
+            p("Apart from Codec 2, the app contains no third-party code libraries, " +
+                "analytics or advertising.")
+        })
+        root.addView(card("This app") {
+            p("BT Walkie-Talkie's own code was written for this project. No open-source " +
+                "licence has been chosen for it yet.")
+        })
+
+        // ---- dedication
+        root.addView(dedication())
+
         setContentView(ScrollView(this).apply {
             setBackgroundColor(PAGE)
             addView(root)
         })
+    }
 
-        updateChannelLabel()
-        handler.post(ui)
-        if (!Codec2Native.available) {
-            say("Codec 2 is not in this build, so the walkie-talkie cannot run. See the BLE Lab app.")
-        } else if (hasPerms()) {
-            if (rx.isListening) listenButton.text = "Stop listening" else startListening()
-        } else {
-            requestPerms()
+    // ------------------------------------------------------------ building blocks
+
+    private fun heading(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 22f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(INK)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(22) }
+    }
+
+    private fun muted(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 13f
+        setTextColor(MUTED)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(2) }
+    }
+
+    /** A white rounded panel with a heading; [build] adds the contents. */
+    private fun card(title: String, build: LinearLayout.() -> Unit): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 16)
+            elevation = dp(2).toFloat()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
         }
+        box.addView(TextView(this).apply {
+            text = title
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(ACCENT)
+        })
+        box.build()
+        return box
     }
 
-    override fun onPause() {
-        vox.stop() // the microphone is not available to a screen that is not showing
-        super.onPause()
+    private fun LinearLayout.add(v: View, topDp: Int = 8) {
+        addView(v, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(topDp) })
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (voxBox.isChecked && txMode == M_NONE) startVox()
-        if (resumeListening) { // coming back from the test bed
-            resumeListening = false
-            startListening()
-        }
+    private fun LinearLayout.p(text: String) {
+        add(TextView(context).apply {
+            this.text = text
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(INK)
+            setLineSpacing(0f, 1.15f)
+        })
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        super.onActivityResult(code, result, data)
-        val uri = data?.data
-        if (code != REQ_AUDIO || result != RESULT_OK || uri == null) return
-        loadFile(uri)
+    private fun LinearLayout.sub(text: String) {
+        add(TextView(context).apply {
+            this.text = text
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+        }, 10)
     }
 
-    private fun loadFile(uri: Uri) {
-        val app = applicationContext
-        val enhance = WalkieCore.enhanceFile
-        fileLabel.text = "decoding..."
-        Thread {
-            try {
-                val name = AudioImport.displayName(app, uri)
-                val pcm = AudioImport.decode(app, uri, enhance)
-                handler.post {
-                    WalkieCore.loadedPcm = pcm
-                    WalkieCore.loadedName = name
-                    WalkieCore.loadedUri = uri
-                    fileLabel.text = fileLabelText()
-                    say("loaded $name: ${pcm.size / 8000} s at 8 kHz mono" + if (enhance) " (improved)" else "")
-                }
-            } catch (e: Throwable) {
-                handler.post {
-                    fileLabel.text = fileLabelText()
-                    say("could not read that file: ${e.javaClass.simpleName}: ${e.message}")
-                }
-            }
-        }.start()
-    }
-
-    override fun onDestroy() {
-        tx.stop()
-        // keep listening only if the user asked for background listening
-        if (!(WalkieCore.backgroundListening && rx.isListening)) {
-            rx.stop()
-            WalkieCore.syncService(this)
-        }
-        handler.removeCallbacks(ui) // leave the transmitter's tail-stop message to finish
-        super.onDestroy()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        if (code == 1 && hasPerms() && Codec2Native.available) startListening()
-    }
-
-    // ------------------------------------------------------------ permissions
-
-    private fun neededPerms(): Array<String> = when {
-        Build.VERSION.SDK_INT >= 31 -> arrayOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.RECORD_AUDIO
+    /** "Lead. rest of the sentence", with a bullet dot and the lead in bold. */
+    private fun LinearLayout.bullet(lead: String, rest: String) {
+        val s = android.text.SpannableString("\u2022  " + lead + rest)
+        s.setSpan(
+            android.text.style.StyleSpan(Typeface.BOLD),
+            3, 3 + lead.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
         )
-        Build.VERSION.SDK_INT >= 23 -> arrayOf(
-            Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.RECORD_AUDIO
-        )
-        else -> emptyArray()
+        add(TextView(context).apply {
+            text = s
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(INK)
+            setLineSpacing(0f, 1.15f)
+        })
     }
 
-    private fun hasPerms() = Build.VERSION.SDK_INT < 23 ||
-        neededPerms().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
-
-    private fun requestPerms() {
-        if (Build.VERSION.SDK_INT >= 23) requestPermissions(neededPerms(), 1)
+    private fun LinearLayout.code(text: String) {
+        add(TextView(context).apply {
+            this.text = text
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextColor(INK)
+            background = rounded(PAGE, 8)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        })
     }
 
-    private fun ready(): Boolean {
-        if (!Codec2Native.available) {
-            say("Codec 2 is not in this build")
-            return false
-        }
-        if (!hasPerms()) {
-            requestPerms()
-            say("grant the permission prompts, then try again")
-            return false
-        }
-        if (!WalkieCore.adapter.isEnabled) {
-            say("Bluetooth is off")
-            return false
-        }
-        return true
+    private fun LinearLayout.link(url: String) {
+        add(TextView(context).apply {
+            text = url
+            textSize = 14f
+            setLinkTextColor(ACCENT)
+            Linkify.addLinks(this, Linkify.WEB_URLS)
+        })
     }
 
-    // ------------------------------------------------------------ actions
-
-    private fun startListening() {
-        if (!ready()) return
-        rx.currentChannel = channel
-        if (rx.start()) {
-            listenButton.text = "Stop listening"
-            WalkieCore.syncService(this)
+    /** Centred dedication, with the England flag on its own line at the bottom. */
+    private fun dedication(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(36) }
         }
-    }
-
-    private fun toggleListening() {
-        if (rx.isListening) {
-            rx.stop()
-            listenButton.text = "Start listening"
-            WalkieCore.syncService(this)
+        fun line(text: String) = TextView(this).apply {
+            this.text = text
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(INK)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        box.addView(line("With great thanks to my darling wife Lauren"))
+        box.addView(line("Made in England"))
+        if (flagEmojiWorks()) {
+            box.addView(TextView(this).apply {
+                text = ENGLAND_FLAG
+                textSize = 40f
+                gravity = Gravity.CENTER
+            })
         } else {
-            startListening()
+            // older phones cannot draw the England flag emoji; draw St George's cross instead
+            box.addView(CrossFlag(this), LinearLayout.LayoutParams(dp(60), dp(40)).apply {
+                topMargin = dp(6)
+            })
+        }
+        return box
+    }
+
+    private fun flagEmojiWorks(): Boolean =
+        Build.VERSION.SDK_INT >= 23 && Paint().hasGlyph(ENGLAND_FLAG)
+
+    /** A white flag with a red cross, drawn by hand for phones whose fonts lack the emoji. */
+    private class CrossFlag(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            paint.style = Paint.Style.FILL
+            paint.color = Color.WHITE
+            c.drawRect(0f, 0f, w, h, paint)
+            paint.color = Color.rgb(206, 17, 36)
+            val bar = h / 5f
+            c.drawRect(0f, (h - bar) / 2f, w, (h + bar) / 2f, paint)
+            c.drawRect((w - bar) / 2f, 0f, (w + bar) / 2f, h, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2f
+            paint.color = Color.rgb(160, 165, 172)
+            c.drawRect(1f, 1f, w - 1f, h - 1f, paint)
         }
     }
 
-    private fun changeChannel(delta: Int) {
-        channel = (channel + delta).coerceIn(0, WalkieProtocol.MAX_CHANNEL)
-        updateChannelLabel()
-        rx.setChannel(channel)
-        WalkieCore.syncService(this) // refreshes the notification text
-    }
-
-    private fun updateChannelLabel() {
-        channelView.text = channel.toString()
-    }
-
-    /** Starts a transmission from the microphone (src == null) or a file; mode says which button owns it. */
-    private fun beginTx(mode: Int, src: FrameSource?): Boolean {
-        if (!ready()) return false
-        if (WalkieCore.talkLockout && rx.isReceiving) {
-            say("channel busy: wait for the other person to finish")
-            pttButton.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            return false
-        }
-        if (mode != M_VOX && vox.isRunning) vox.stop() // the transmitter needs the microphone
-        rx.muted = true
-        tx.modeIndex = WalkieCore.qualityIndex
-        tx.parallelSets = WalkieCore.setsCount
-        tx.interleave = WalkieCore.setsInterleaved
-        tx.micNoiseSuppress = WalkieCore.micNoiseSuppress
-        tx.micAutoGain = WalkieCore.micAutoGain
-        tx.micHighPass = WalkieCore.micHighPass
-        val ok = if (src == null) tx.start(channel) else tx.startWith(channel, src)
-        if (ok) {
-            txMode = mode
-        } else {
-            rx.muted = false
-            if (voxBox.isChecked) startVox()
-        }
-        updateTxButtons()
-        return ok
-    }
-
-    private fun startVox() {
-        vox.sensitivity = WalkieCore.voxSensitivity
-        vox.noiseSuppress = WalkieCore.micNoiseSuppress
-        vox.autoGain = WalkieCore.micAutoGain
-        vox.highPass = WalkieCore.micHighPass
-        vox.start()
-    }
-
-    /** The hands-free mode heard a voice: start sending it. */
-    private fun voxTriggered(src: VoxSource) {
-        if (txMode != M_NONE || !beginTx(M_VOX, src)) src.finish()
-    }
-
-    private fun endTx() {
-        txMode = M_NONE
-        tx.stop()
-        updateTxButtons()
-    }
-
-    private fun toggleLock() {
-        if (txMode == M_LOCK) endTx() else if (txMode == M_NONE) beginTx(M_LOCK, null)
-    }
-
-    private fun toggleReplay() {
-        if (rx.isReplaying) {
-            rx.stopReplay()
-        } else if (!rx.replay()) {
-            say(if (rx.hasReplay) "cannot replay while talking or receiving" else "nothing to replay yet")
-        }
-    }
-
-    private fun toggleFile() {
-        if (txMode == M_FILE) {
-            endTx()
-        } else if (txMode == M_NONE) {
-            val pcm = WalkieCore.loadedPcm
-            if (pcm == null) {
-                say("choose an audio file first")
-                return
-            }
-            beginTx(M_FILE, PcmFileSource(pcm) { WalkieCore.loopFile })
-        }
-    }
-
-    private fun updateTxButtons() {
-        pttButton.text = when {
-            txMode == M_VOX -> "TRANSMITTING (VOX)"
-            txMode != M_NONE -> "TRANSMITTING"
-            WalkieCore.talkLockout && rx.isReceiving -> "CHANNEL BUSY"
-            else -> "HOLD TO TALK"
-        }
-        val c = when {
-            txMode != M_NONE -> Color.rgb(211, 47, 47)
-            WalkieCore.talkLockout && rx.isReceiving -> Color.rgb(138, 143, 152)
-            else -> ACCENT
-        }
-        if (c != pttColor) {
-            pttColor = c
-            pttButton.background = rounded(c, 28)
-        }
-        lockButton.text = if (txMode == M_LOCK) "Stop locked talk" else "Lock talk on"
-        fileButton.text = if (txMode == M_FILE) "Stop broadcast" else "Broadcast file"
-    }
-
-    private fun pickAudio() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "audio/*"
-        }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, REQ_AUDIO)
-    }
-
-    private fun fileLabelText(): String {
-        val p = WalkieCore.loadedPcm ?: return "No file chosen"
-        val secs = p.size / 8000
-        return "${WalkieCore.loadedName} (${secs / 60}:${(secs % 60).toString().padStart(2, '0')})"
-    }
-
-    /** The test bed uses the same radio channel, so listening and talking pause while it is open. */
-    private fun openTestBed() {
-        if (txMode != M_NONE) endTx()
-        resumeListening = rx.isListening
-        if (rx.isListening) {
-            rx.stop()
-            listenButton.text = "Start listening"
-            WalkieCore.syncService(this)
-        }
-        startActivity(Intent(this, MainActivity::class.java))
-    }
-
-    // ------------------------------------------------------------ status
-
-    private fun refreshUi() {
-        statusView.text = if (tx.isTalking()) "TRANSMITTING on channel $channel" else WalkieCore.rxState
-        updateBusyAndSignal()
-        updateTxButtons()
-        statsView.text = "sent packets:     ${tx.packetsSent}\n" +
-            "received packets: ${rx.received}\n" +
-            "missed (est.):    ${rx.lostEstimate}\n" +
-            "repeats dropped:  ${rx.repeats}\n" +
-            "reordered (saved): ${rx.reordered}\n" +
-            "too late (lost):  ${rx.tooLate}\n" +
-            "last signal:      ${rx.lastRssi} dBm\n" +
-            (if (voxBox.isChecked) "VOX:              ${vox.describe()}\n" else "") +
-            "receiving mode:  ${WalkieProtocol.MODES[rx.lastMode]}\n" +
-            "start delay now:  ${if (WalkieCore.autoDelay) "${rx.autoDelayMs} ms (auto)" else "${rx.jitterMs} ms (fixed)"}\n" +
-            "underruns:        last ${rx.lastUnderruns}, total ${rx.totalUnderruns}\n" +
-            "stretched/squeezed: ${rx.stretchedUp} / ${rx.stretchedDown}"
-        replayButton.isEnabled = rx.hasReplay
-        replayButton.text = when {
-            rx.isReplaying -> "Stop replay"
-            rx.hasReplay -> "Replay last transmission (${"%.1f".format(rx.replaySeconds)} s)"
-            else -> "Replay last transmission (none yet)"
-        }
-        logView.text = WalkieCore.logText()
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (e: Exception) {
+        "?"
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
@@ -744,95 +486,15 @@ class WalkieActivity : Activity() {
         cornerRadius = dp(radiusDp).toFloat()
     }
 
-    /** A white rounded panel with a little shadow. */
-    private fun card() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = rounded(Color.WHITE, 16)
-        elevation = dp(2).toFloat()
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) }
-    }
-
-    /** A card with a heading; tapping the heading folds or unfolds its contents. Starts unfolded. */
-    private fun section(title: String, vararg views: View): View {
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        views.forEach {
-            body.addView(it, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) })
-        }
-        val header = TextView(this).apply {
-            text = "\u25BC  $title"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(ACCENT)
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        header.setOnClickListener {
-            val open = body.visibility != View.VISIBLE
-            body.visibility = if (open) View.VISIBLE else View.GONE
-            header.text = (if (open) "\u25BC  " else "\u25B6  ") + title
-        }
-        return card().apply {
-            addView(header)
-            addView(body)
-        }
-    }
-
-    private var pttColor = 0
-    private var busyColor = 0
-
-    /** Channel busy light and signal-strength meter. */
-    private fun updateBusyAndSignal() {
-        val busy: String
-        val color: Int
-        when {
-            tx.isTalking() -> { busy = "TRANSMITTING"; color = Color.rgb(30, 90, 200) }
-            rx.isReceiving -> { busy = "CHANNEL BUSY: someone is talking"; color = Color.rgb(200, 40, 40) }
-            !rx.isListening -> { busy = "not listening, so busy or clear is unknown"; color = Color.GRAY }
-            else -> { busy = "channel clear"; color = Color.rgb(30, 140, 60) }
-        }
-        busyView.text = busy
-        if (color != busyColor) {
-            busyColor = color
-            busyView.background = rounded(color, 12)
-        }
-
-        val age = SystemClock.elapsedRealtime() - rx.lastRssiMs
-        var text: String
-        if (rx.lastRssiMs == 0L || age > 3000) {
-            signalBar.progress = 0
-            text = "signal: nothing heard in the last 3 s"
-        } else {
-            val dbm = rx.signalDbm
-            signalBar.progress = ((dbm + 100) * 100 / 60).coerceIn(0, 100)
-            val word = when {
-                dbm >= -60 -> "strong"
-                dbm >= -75 -> "good"
-                dbm >= -85 -> "weak"
-                else -> "very weak"
-            }
-            text = "signal: $dbm dBm ($word)"
-        }
-        if (rx.lastTxSummary.isNotEmpty()) text += "\nlast transmission: ${rx.lastTxSummary}"
-        signalView.text = text
-    }
-
-    private fun say(msg: String) = WalkieCore.say(msg)
-
     private companion object {
-        const val M_NONE = 0
-        const val M_HOLD = 1
-        const val M_LOCK = 2
-        const val M_FILE = 3
-        const val M_VOX = 4
         val ACCENT = Color.rgb(27, 95, 196)
         val TONAL = Color.rgb(231, 238, 250)
         val PAGE = Color.rgb(241, 243, 246)
         val INK = Color.rgb(31, 41, 51)
         val MUTED = Color.rgb(107, 114, 128)
-        const val REQ_AUDIO = 3
+
+        // black flag + tag letters g b e n g + cancel tag: the England flag emoji
+        const val ENGLAND_FLAG =
+            "\uD83C\uDFF4\uDB40\uDC67\uDB40\uDC62\uDB40\uDC65\uDB40\uDC6E\uDB40\uDC67\uDB40\uDC7F"
     }
 }
