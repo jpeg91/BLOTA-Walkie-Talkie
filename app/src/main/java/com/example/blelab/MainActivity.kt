@@ -403,7 +403,7 @@ class MainActivity : Activity() {
         root.addView(voiceHpBox)
         root.addView(row(button("Record A (5 s)") { voiceRecord(0) }, button("Record B (5 s)") { voiceRecord(1) }))
         root.addView(row(button("Play A original") { voice.playOriginal(0) }, button("Play B original") { voice.playOriginal(1) }))
-        root.addView(button("B = A with high-pass (same recording)") { voice.copyAToBWithHighPass() })
+        root.addView(row(button("B = A with high-pass (same recording)") { voice.copyAToBWithHighPass() }))
         root.addView(row(codecSpinner, batchSpinner))
         root.addView(lossLabel)
         root.addView(lossBar)
