@@ -13,7 +13,7 @@ The repository holds one app (one APK, one launcher icon):
 - **BLOTA Walkie-Talkie** is the real app. Hold a button to talk, release to end.
 - **BLE Lab** (the "test bed") is a measurement and listening toolkit, opened from the walkie-talkie screen. It's what I used to find out what real devices can do with advertising-based audio, and it produced the numbers the design is built on.
 
-> **Status:** Early working version (0.8). The walkie-talkie works between real devices, and voice comes through on both ends, including with the Android 7 device. The packet layout is called **BLOTA draft 1** and isn't locked, so it may still change, and when it does, old and new builds can't hear each other. **Use the same version on every device.** Defaults are now 1200 quality, 2 interleaved parallel sets and a 100 ms reorder hold, chosen from the v5 Big Test. A large set of optional extras (mic clean-up, smarter playback, replay, busy light and talk lockout, signal meter, audio focus, hands-free VOX, improved file audio, an A/B listening tool and a tidier screen) is built and builds in CI, but hasn't been properly listened to on the devices yet. Range hasn't been measured. Please report bugs, and test results are very welcome. See `docs/PROJECT_STATUS.md` for the developer notes and `docs/PROTOCOL.md` for the packet format.
+> **Status:** Early working version (0.8). The walkie-talkie works between real devices, and voice comes through on both ends, including with the Android 7 device. The packet layout is called **BLOTA draft 1** and isn't locked, so it may still change, and when it does, old and new builds can't hear each other. **Use the same version on every device.** Defaults are now 1200 quality, 2 interleaved parallel sets and a 100 ms reorder hold, chosen from the v5 Big Test. A large set of optional extras (mic clean-up, smarter playback, replay, busy light and talk lockout, signal meter, audio focus, hands-free VOX, improved file audio, an A/B listening tool and a tidier screen) is built and builds in CI, but hasn't been properly listened to on the devices yet. The newest changes, untested until CI and the devices have seen them, are background running on by default, hands-free that can run with the screen off, and a Quit button. Range hasn't been measured. Please report bugs, and test results are very welcome. See `docs/PROJECT_STATUS.md` for the developer notes and `docs/PROTOCOL.md` for the packet format.
 
 ## What it does
 
@@ -35,7 +35,7 @@ Channels run from **0 to 31**, with `-` and `+` buttons. Everyone on the same nu
 
 The app starts listening by itself when you open it, as soon as it has the permissions it needs. A button starts and stops listening. The screen is kept on while the app is showing.
 
-If you leave the app with Back, listening stops, unless you've ticked **keep listening in the background** (see below). Opening the test bed also pauses listening, and it resumes when you come back.
+**Keep running in the background** is on by default, so if you leave the app (Home, Back, or swiping it away) it carries on listening, with a notification, until you press **Quit**. If you untick it, listening stops when you leave the app. Opening the test bed pauses listening, and it resumes when you come back. See below for background running and Quit.
 
 ### Send quality
 
@@ -102,19 +102,29 @@ Talk without pressing anything. The device listens, learns the background noise 
 
 It always starts off each time you open the app. It never arms while you're receiving, while the speaker is playing, or while you're transmitting, so it can't hear and re-send what comes out of its own speaker.
 
-Android doesn't let an app use the microphone when its screen isn't showing, so VOX only works while the app is on screen: it pauses when you leave and picks up again when you come back, if the box is still ticked. VOX with the screen off would need a microphone foreground service, a new permission and a permanent notification. That's on the list, not done.
+Android doesn't let an app use the microphone when its screen isn't showing, so by default VOX only works while the app is on screen: it pauses when you leave and picks up again when you come back, if the box is still ticked.
+
+**Also run hands-free in the background** (its own tickbox, off by default) lets VOX carry on with the screen off. It runs in a microphone foreground service, so the microphone stays open all the time, Android shows a notification and its microphone indicator, and anything it hears on your channel is broadcast to everyone listening, with no encryption. So it's a deliberate opt-in, separate from background listening, and VOX itself still starts off every time the app is opened. While it runs in the background:
+
+- the notification says hands-free is on and has a **Hands-free off** button and a **Quit** button,
+- a **reminder notification** appears every 30 minutes with the same buttons (the tickbox **remind me every 30 minutes while hands-free runs in the background** is on by default; untick it if you don't want them), and it goes away when you come back to the app,
+- opening the test bed switches VOX off, because the test bed needs the microphone and the radio.
+
+On Android 11 and newer, Android only lets a service take the microphone if it was started while the app was on screen, which is always the case here because you switch hands-free on from the screen. This hasn't been tested on the devices yet.
 
 ### Other audio
 
 **Leave alone, lower while receiving, or pause while receiving.** What happens to music or other apps' audio while a transmission plays, and it comes back afterwards. How well it works depends on the other app.
 
-### Keep listening in the background
+### Keep running in the background
 
-Tick **keep listening in the background** and the app runs as a foreground service, which is Android's way of letting an app keep working with the screen off. That needs a notification ("Listening on channel N"). On Android 13 and newer the app asks for notification permission when you tick it; listening still works if you say no.
+**Keep running in the background** is on by default. The app runs as a foreground service, which is Android's way of letting an app keep working with the screen off. That needs a notification ("Listening on channel N", with a **Quit** button), and while it runs the app also holds a CPU wake lock so the device's processor doesn't sleep. That's more reliable but uses some battery. There's one setting for both, because the wake lock is pointless without the service. On Android 13 and newer the app asks for notification permission once, the first time you open it with the other permissions granted, and again when you tick background hands-free. Listening still works if you say no, you just don't see the notification.
 
-**Hold a CPU wake lock** (on by default) stops the device's processor sleeping while you listen in the background. It's more reliable but uses more battery, and it only matters for background listening. Untick it if your battery matters more than reliability.
+If you untick it, the app only listens while you can see it, and it stops when you leave.
 
-Without background listening the app has to stay open to listen.
+### Quit
+
+**Quit BLOTA completely** (a button in the Listening card, and on the notification) stops everything: listening, hands-free, any transmission and the background service. It removes the notifications, closes the app and ends its process, so nothing is left running. Use it when you've finished. Swiping the app away from the recent apps list doesn't quit it while background running is on, because keeping going is the point of that setting.
 
 ### Roger beep
 
@@ -130,7 +140,7 @@ Speech works well. Music sounds poor, because Codec 2 is a speech codec and only
 
 ### Stats and log
 
-The screen is grouped into cards, and you can fold a card by tapping its heading. Each card has a short plain-language explanation of what its settings do. The stats card shows packets sent and received, missed packets (an estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after the receiver had played on), last signal strength, the VOX state, the mode being received, the start delay in use, underruns, and how many packets smooth timing stretched or squeezed. The log shows the last 12 lines, and each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
+The screen is grouped into cards, and you can fold a card by tapping its heading. Each card has a short plain-language explanation of what its settings do. The stats card shows packets sent and received, missed packets (an estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after the receiver had played on), last signal strength, the VOX state, the mode being received, the start delay in use, underruns, how many packets smooth timing stretched or squeezed, and an **engine** line with the process number and how many playback threads are running (1 while listening, otherwise 0; if it ever shows 2, please report it). The log shows the last 12 lines, and each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
 
 ### BLE Lab (test bed)
 
@@ -145,7 +155,7 @@ Most settings are remembered between launches. The ones that aren't:
 - fill dropouts with the previous audio,
 - the Loop toggle,
 - the audio file you loaded,
-- hands-free (VOX), which always starts off.
+- hands-free (VOX), which always starts off in a new process (the tickboxes for running it in the background and for the reminder *are* remembered).
 
 Stored settings beat the defaults, so a changed default only reaches a fresh install.
 
@@ -164,9 +174,10 @@ Stored settings beat the defaults, so a changed default only reaches a fresh ins
 | Mic: noise suppression, automatic gain control, high-pass | all off | each on / off |
 | Hands-free (VOX) | off (every launch) | on / off |
 | VOX sensitivity | medium | low, medium, high |
+| Also run hands-free in the background | off | on / off |
+| Remind me every 30 minutes while hands-free runs in the background | on | on / off |
 | Other audio | leave alone | leave alone, lower, pause |
-| Keep listening in the background | off | on / off |
-| Hold a CPU wake lock | on | on / off |
+| Keep running in the background (includes the CPU wake lock) | on | on / off |
 | Roger beep volume | 45% | 0 to 100% |
 | Loop (file broadcast) | off | on / off |
 | Improve file audio | off | on / off |
@@ -178,7 +189,7 @@ Stored settings beat the defaults, so a changed default only reaches a fresh ins
 - **Android 5:** nothing to grant.
 - The app doesn't read your location, and it has **no internet permission** at all. Nothing leaves the device.
 
-It also declares foreground service, notification and wake lock permissions for background listening. App data is left out of Android backups.
+It also declares foreground service (including the microphone type, for background hands-free), notification and wake lock permissions for background running. Android 13 and newer asks you for notification permission. App data is left out of Android backups.
 
 ### Works on old devices
 
@@ -202,9 +213,10 @@ Android 5.0 and newer, with Bluetooth Low Energy (the app declares it as require
 | Parallel sets say "not supported on this device, using 1" | The device is below Android 8 or lacks multi-advertisement. |
 | Scan stops working after toggling listening repeatedly | Android limits scan starts (about five per 30 s). Wait a bit. |
 | Walkie-talkie stays on "receiving" | The end packet was lost. It should clear itself after 1.5 s of quiet. |
-| No notification while listening in the background | On Android 13 and newer, allow notifications for the app. Listening still works without it. |
+| No notification while running in the background | On Android 13 and newer, allow notifications for the app. It still runs without it. |
+| The app seems to be still running after you swiped it away | That's what "keep running in the background" does. Press **Quit** (in the app or on the notification) to stop everything. |
 | Choppy audio at the faster modes | Try more parallel sets, a longer reorder hold, or a slower mode. |
-| VOX won't start | It only works while the app is on screen, and it won't arm while you're receiving or the speaker is playing. Check the VOX line in the stats card. |
+| VOX won't start, or stops when the screen goes off | Without "also run hands-free in the background" it only works while the app is on screen. It also won't arm while you're receiving or the speaker is playing. Check the VOX line in the stats card. |
 | CI fails in Gradle | Paste the failing task's log lines into an issue. |
 
 <details>
@@ -230,7 +242,7 @@ These are the decisions the design rests on. Treat them as constraints unless ex
 | **Distributed as an APK** | App store policy isn't a constraint. |
 | **Root ignored for now** | A rooted device is available, but root-level tricks are postponed. |
 | **Measure, then decide** | Packet length, codec mode and other numbers come from lab data and listening tests on real devices. |
-| **Settings, not replacements** | New behaviours (quality modes, parallel sets, reorder hold, background listening) are selectable so they can be compared. |
+| **Settings, not replacements** | New behaviours (quality modes, parallel sets, reorder hold, background running) are selectable so they can be compared. |
 
 The project began from an exploratory design that assumed BLE 5 extended advertising and optional encryption. The app differs from it: legacy advertising instead of BLE 5 extended, no encryption, and no sender ID. (A scanner has to set `setLegacy(false)` to receive extended advertisements at all.)
 
@@ -297,15 +309,19 @@ A packet with the end flag ends the transmission with the roger beep. If it's lo
 
 ### Hands-free (VOX) in detail
 
-VOX keeps the microphone open and measures the level every 20 ms. It learns the background noise for 0.5 s before it arms (the estimate falls quickly and rises slowly, and ignores anything above the trigger). The trigger level is a multiple of the noise: **low** is 5 times the noise (and never below 700), **medium** 3.5 times (never below 400), **high** 2.5 times (never below 250), measured on the raw 16-bit level. It starts a transmission after 3 frames (60 ms) over the trigger, with the 10 frames (200 ms) before it as pre-roll. It stays on while the level is above 70% of the trigger, ends after 1.2 s without that (and never before 0.8 s), then waits 0.8 s before it can arm again.
+The hands-free engine, like the receiver, lives in a process-wide holder (`WalkieCore`) and not in the screen, so it can carry on when the screen is gone. VOX keeps the microphone open and measures the level every 20 ms. It learns the background noise for 0.5 s before it arms (the estimate falls quickly and rises slowly, and ignores anything above the trigger). The trigger level is a multiple of the noise: **low** is 5 times the noise (and never below 700), **medium** 3.5 times (never below 400), **high** 2.5 times (never below 250), measured on the raw 16-bit level. It starts a transmission after 3 frames (60 ms) over the trigger, with the 10 frames (200 ms) before it as pre-roll. It stays on while the level is above 70% of the trigger, ends after 1.2 s without that (and never before 0.8 s), then waits 0.8 s before it can arm again.
 
 ### Audio file broadcast in detail
 
 The file is decoded in memory (a few seconds of work on a long file) with Android's own decoders and mixed down to mono. The plain conversion averages the source samples down to 8 kHz. With **improve file audio** it instead uses a windowed-sinc low-pass at 3.6 kHz (6 zero crossings, Hann window) and resamples in one step, so high frequencies don't fold back as hiss. Then it applies a 120 Hz high-pass, levels the sound to about -21 dBFS RMS (the gain is limited to between a quarter and 12 times, about -12 to +22 dB), and a soft limiter that rolls off above about -2.7 dBFS. The audio goes out in real time, one frame per frame period, and it doesn't rush to catch up if the device falls behind.
 
-### Background listening in detail
+### Background running in detail
 
-The receiver lives in a process-wide holder, not in the screen, so it can carry on after the screen is closed. The foreground service (type `connectedDevice`) only holds the foreground state and, if you've left it on, a CPU wake lock. It isn't restarted automatically if Android kills it. On Android 14 and newer a foreground service needs its type and permission declared, which it is.
+The receiver, the transmitter and the hands-free mode live in a process-wide holder (`WalkieCore`), not in the screen, so they carry on after the screen is closed. The foreground service (`ListenService`) only holds the foreground state and a CPU wake lock. It runs whenever the app is listening with background running on, or hands-free is on with background hands-free allowed. Its foreground type is `connectedDevice`, with `microphone` added while background hands-free is on; on Android 14 and newer both types and their permissions are declared. The microphone type has to be taken while the app is on screen, which is why it's added when you switch hands-free on. The service is never restarted automatically if Android kills it. The notification buttons (Quit, Hands-free off) go to a small broadcast receiver rather than the service, so they work whatever state the app is in. When the service is already running the app refreshes its notification and type in place instead of starting it again, because Android 12 and newer won't let an app in the background start one.
+
+**Quit** switches hands-free off, stops any transmission, the receiver and the service, cancels the notifications, closes the screen and removes it from recent apps, then ends the process 0.8 s later, so the transmitter's last packet has time to go out.
+
+**Playback guard.** Each playback thread checks that it's still the current one, so a quick stop and start of listening can never leave two threads sharing the queue. The engine line in the stats counts live playback threads, to catch it if one ever slips through.
 
 ### What we measured
 
@@ -431,7 +447,7 @@ Two clip slots, **A** and **B**, make this an A/B listening tool. Record each (5
 2. Talk on one, listen on the other, then swap. Try a short tap, a long sentence, re-pressing quickly, and the lock button.
 3. Try the quality modes with different parallel-set choices (the sender chooses). Suggested starting point: 1200 with 3 interleaved sets sent from the I3113.
 4. On the receiver, compare reorder hold off, 100 and 150 ms and watch "reordered (saved)", "too late (lost)" and "missed".
-5. Try background listening (screen off) with and without the wake lock, the roger beep volume, and broadcasting an audio file with loop on.
+5. Try background running (screen off), Quit from the app and from the notification, swiping the app away and opening it again (the stats should show the same process number and one playback thread), hands-free in the background with its reminder and Hands-free off buttons, the roger beep volume, and broadcasting an audio file with loop on.
 
 **Big Test in both directions:** run it with each device as the sender, since the Android 7 device as a sender behaves very differently.
 
@@ -497,13 +513,14 @@ The app has no dependencies other than Codec 2.
 ├── app/
 │   ├── build.gradle.kts
 │   └── src/main/
-│       ├── AndroidManifest.xml      WalkieActivity (launcher), MainActivity (BLE Lab, no icon), AboutActivity, ListenService
+│       ├── AndroidManifest.xml      WalkieActivity (launcher), MainActivity (BLE Lab, no icon), AboutActivity, ListenService, NotifActionReceiver
 │       ├── cpp/codec2_jni.c         JNI bridge to the Codec 2 C library
 │       └── java/io/github/jpeg91/blota/
 │           ├── WalkieActivity.kt    walkie-talkie screen (cards, foldable groups)
 │           ├── AboutActivity.kt     About screen: what it is, how it works, licences
-│           ├── WalkieCore.kt        shared receiver, settings, service control, loaded audio file
-│           ├── ListenService.kt     foreground service for background listening
+│           ├── WalkieCore.kt        shared receiver, transmitter and hands-free mode, settings, service control, Quit, loaded audio file
+│           ├── ListenService.kt     foreground service for background running (microphone type for background hands-free)
+│           ├── Notifications.kt     the ongoing and reminder notifications, and the receiver behind their buttons
 │           ├── WalkieTx.kt          transmit engine (microphone or file, Codec 2, packets, advertising)
 │           ├── WalkieRx.kt          receive engine (scanner, de-dupe, reorder hold, decode, playback, replay, audio focus)
 │           ├── TimeStretch.kt       pitch-period add/remove used by smooth timing
@@ -537,7 +554,8 @@ The app has no dependencies other than Codec 2.
 - The old device (Android 7) as a sender can't use parallel sets effectively and loses a lot at fast packet rates. As a receiver it hears only about half of the advertisements.
 - The extended-advertising tier, periodic advertising and Coded PHY are untested, because only one available device supports extended advertising.
 - Codec 2 is a speech vocoder: even 2400 or 3200 is narrowband telephone quality, and music sounds rough when broadcast from a file.
-- Hands-free (VOX) only works while the app is on screen.
+- Hands-free (VOX) only works while the app is on screen unless you allow it in the background, which keeps the microphone open and broadcasts anything it hears on the channel.
+- Quit ends the app's process. Swiping the app away doesn't quit it while background running is on.
 - Range is modest and hasn't been measured.
 - Codec 2 is built for `arm64-v8a` and `armeabi-v7a` only, so there's no Codec 2 on an x86 emulator.
 - Android limits scan starts (about five per 30 s), so toggling listening repeatedly can make the scanner stop working for a while.
@@ -560,7 +578,7 @@ The app has no dependencies other than Codec 2.
 - Hardware PTT (volume keys, headset button, quick-settings tile)
 - Speaker/earpiece routing
 - Several channels with a priority channel
-- Hands-free with the screen off (needs a microphone foreground service)
+- Field-test background hands-free, the reminder and Quit (new, untested)
 - A short text/alert packet (needs a header change)
 - JVM unit tests in CI
 - A stable signing key
