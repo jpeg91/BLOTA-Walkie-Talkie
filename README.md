@@ -140,7 +140,7 @@ Speech works well. Music sounds poor, because Codec 2 is a speech codec and only
 
 ### Stats and log
 
-The screen is grouped into cards, and you can fold a card by tapping its heading. Each card has a short plain-language explanation of what its settings do. The stats card shows packets sent and received, missed packets (an estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after the receiver had played on), last signal strength, the VOX state, the mode being received, the start delay in use, underruns, how many packets smooth timing stretched or squeezed, and an **engine** line with the process number and how many playback threads are running (1 while listening, otherwise 0; if it ever shows 2, please report it). The log shows the last 12 lines, and each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
+The screen is grouped into cards, and you can fold a card by tapping its heading. To keep the screen tidy, the explanations aren't on the cards themselves: every card has a small **?** button at the top, and tapping it opens a pop-up with the plain-language explanation of everything on that card, in sections. The stats card shows packets sent and received, missed packets (an estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after the receiver had played on), last signal strength, the VOX state, the mode being received, the start delay in use, underruns, how many packets smooth timing stretched or squeezed, and an **engine** line with the process number and how many playback threads are running (1 while listening, otherwise 0; if it ever shows 2, please report it). The log shows the last 12 lines, and each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
 
 ### BLE Lab (test bed)
 
@@ -516,7 +516,7 @@ The app has no dependencies other than Codec 2.
 │       ├── AndroidManifest.xml      WalkieActivity (launcher), MainActivity (BLE Lab, no icon), AboutActivity, ListenService, NotifActionReceiver
 │       ├── cpp/codec2_jni.c         JNI bridge to the Codec 2 C library
 │       └── java/io/github/jpeg91/blota/
-│           ├── WalkieActivity.kt    walkie-talkie screen (cards, foldable groups)
+│           ├── WalkieActivity.kt    walkie-talkie screen (cards, foldable groups, a ? pop-up of explanations on each card)
 │           ├── AboutActivity.kt     About screen: what it is, how it works, licences
 │           ├── WalkieCore.kt        shared receiver, transmitter and hands-free mode, settings, service control, Quit, loaded audio file
 │           ├── ListenService.kt     foreground service for background running (microphone type for background hands-free)
