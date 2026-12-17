@@ -3,6 +3,7 @@ package io.github.jpeg91.blota
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -25,6 +26,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -403,7 +405,8 @@ class WalkieActivity : Activity() {
             textSize = 11f
         }
 
-        // everything that was on this screen is still here, just grouped; tap a heading to fold a group
+        // everything that was on this screen is still here, just grouped; tap a heading to fold a group,
+        // and tap the ? at the top of a card for its explanations
         lockButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         replayButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         fileButton.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -420,137 +423,196 @@ class WalkieActivity : Activity() {
             button("About") { openAbout() }
         ))
         root.addView(card().apply {
+            addView(cardHeader("STATUS", listOf(
+                Help("What this shows",
+                    "What the radio is doing right now. The coloured bar says whether anyone is " +
+                        "talking on your channel, and the meter shows how strong their signal is."),
+                Help("The coloured bar",
+                    "Blue: you are transmitting. Red: someone on your channel is being received. " +
+                        "Green: the channel is clear. Grey: you are not listening, so busy or clear " +
+                        "is not known."),
+                Help("The signal meter",
+                    "Closer to zero is stronger: strong is -60 dBm or better, good is -75 or " +
+                        "better, weak is -85 or better, and below that is very weak. It says " +
+                        "nothing was heard after 3 seconds of quiet.")
+            )))
             addView(statusView)
-            addView(note("What the radio is doing right now. The coloured bar says whether anyone " +
-                "is talking on your channel, and the meter shows how strong their signal is."))
             addView(busyView)
             addView(signalBar)
             addView(signalView)
         })
         root.addView(card().apply {
-            addView(TextView(this@WalkieActivity).apply {
-                text = "CHANNEL"
-                textSize = 12f
-                letterSpacing = 0.1f
-                setTextColor(MUTED)
-            })
-            addView(note("Like choosing a radio frequency: everyone on the same number hears each " +
-                "other. Use - and + to change it, hold the big button to talk and let go to stop."))
+            addView(cardHeader("CHANNEL", listOf(
+                Help("Channel",
+                    "Like choosing a radio frequency: everyone on the same number hears each " +
+                        "other. Use - and + to change it, hold the big button to talk and let go " +
+                        "to stop."),
+                Help("Lock talk and Replay",
+                    "Lock talk keeps the microphone open until you press again. Replay plays " +
+                        "back the last thing you heard.")
+            )))
             addView(row(minus, channelView, plus))
             addView(pttButton)
             addView(row(lockButton, replayButton))
-            addView(note("Lock talk keeps the microphone open until you press again. Replay plays " +
-                "back the last thing you heard."))
         })
         root.addView(section(
             "Listening",
-            "Your device has to be listening to hear anyone. It listens on the channel shown above.",
+            listOf(
+                Help("Listening",
+                    "Your device has to be listening to hear anyone. It listens on the channel " +
+                        "shown above."),
+                Help("Keep running in the background",
+                    "Keeps you hearing the channel with the screen off, and keeps the device's " +
+                        "processor awake so listening stays reliable, which uses some battery. " +
+                        "Android shows a notification while this is on. On by default."),
+                Help("Quit",
+                    "Stops listening, hands-free and the background service, removes the " +
+                        "notification and closes the app completely. The notification has a Quit " +
+                        "button too.")
+            ),
             listenButton,
             bgBox,
-            note("Keeps you hearing the channel with the screen off, and keeps the device's " +
-                "processor awake so listening stays reliable, which uses some battery. Android " +
-                "shows a notification while this is on. On by default."),
-            quitButton,
-            note("Stops listening, hands-free and the background service, removes the " +
-                "notification and closes the app completely. The notification has a Quit " +
-                "button too.")
+            quitButton
         ))
         root.addView(section(
             "Sending",
-            "How your voice is sent. Better quality needs more radio packets every second, so it " +
-                "can drop out sooner when you are far away. Listeners follow your choice " +
-                "automatically.",
+            listOf(
+                Help("Sending",
+                    "How your voice is sent. Better quality needs more radio packets every " +
+                        "second, so it can drop out sooner when you are far away. Listeners " +
+                        "follow your choice automatically."),
+                Help("Quality",
+                    "The lowest setting is the most reliable. Higher ones sound clearer but are " +
+                        "more easily spoilt by distance and interference."),
+                Help("Parallel sets",
+                    "A device can send several broadcasts at once. More sets give each packet a " +
+                        "better chance of being heard. Redundant sets send copies; interleaved " +
+                        "sets take turns, which lets faster settings work. Needs Android 8 or " +
+                        "newer; older devices use 1."),
+                Help("Talk lockout",
+                    "Stops you starting to talk over someone who is already talking.")
+            ),
             qualitySpinner,
-            note("The lowest setting is the most reliable. Higher ones sound clearer but are more " +
-                "easily spoilt by distance and interference."),
             setsSpinner,
-            note("A device can send several broadcasts at once. More sets give each packet a better " +
-                "chance of being heard. Redundant sets send copies; interleaved sets take turns, " +
-                "which lets faster settings work. Needs Android 8 or newer; older devices use 1."),
-            lockoutBox,
-            note("Stops you starting to talk over someone who is already talking.")
+            lockoutBox
         ))
         root.addView(section(
             "Microphone",
-            "Optional clean-up applied to your voice before it is compressed and sent. All off by " +
-                "default. Try one at a time and ask a friend which sounds best.",
+            listOf(
+                Help("Microphone",
+                    "Optional clean-up applied to your voice before it is compressed and sent. " +
+                        "All off by default. Try one at a time and ask a friend which sounds " +
+                        "best."),
+                Help("Noise suppression", "Uses the device's own noise reduction, if it has any."),
+                Help("Automatic gain control", "Evens out loud and quiet speech, if the device has it."),
+                Help("High-pass filter", "Removes low rumble such as wind and handling noise.")
+            ),
             nsBox,
-            note("Uses the device's own noise reduction, if it has any."),
             agcBox,
-            note("Evens out loud and quiet speech, if the device has it."),
-            hpBox,
-            note("Removes low rumble such as wind and handling noise.")
+            hpBox
         ))
         root.addView(section(
             "Hands-free (VOX)",
-            "Talk without pressing anything: the device listens and starts sending when you speak, " +
-                "and stops after a moment of quiet. It starts off each time the app is opened. " +
-                "Unless you allow it below, it only works while this screen is showing.",
+            listOf(
+                Help("Hands-free",
+                    "Talk without pressing anything: the device listens and starts sending when " +
+                        "you speak, and stops after a moment of quiet. It starts off each time " +
+                        "the app is opened. Unless you allow it in the background, it only works " +
+                        "while this screen is showing."),
+                Help("Sensitivity",
+                    "Choose high for a quiet voice or a quiet room. Choose low in noisy places " +
+                        "so background noise does not set it off."),
+                Help("Run in the background",
+                    "Lets hands-free keep working with the screen off. The microphone stays open " +
+                        "and anything it hears on your channel is sent to everyone listening, so " +
+                        "only use this when you mean to. Android shows a notification and a " +
+                        "microphone indicator while it runs. It has a Hands-free off button."),
+                Help("Reminder",
+                    "A reminder notification (with a Hands-free off button) while hands-free is " +
+                        "running in the background.")
+            ),
             voxBox,
             voxSpinner,
-            note("Choose high for a quiet voice or a quiet room. Choose low in noisy places so " +
-                "background noise does not set it off."),
             bgVoxBox,
-            note("Lets hands-free keep working with the screen off. The microphone stays open and " +
-                "anything it hears on your channel is sent to everyone listening, so only use " +
-                "this when you mean to. Android shows a notification and a microphone " +
-                "indicator while it runs. It has a Hands-free off button."),
-            reminderBox,
-            note("A reminder notification (with a Hands-free off button) while hands-free is " +
-                "running in the background.")
+            reminderBox
         ))
         root.addView(section(
             "Receiving and playback",
-            "How incoming speech is smoothed out before you hear it. The defaults suit most " +
-                "situations; these settings are for experimenting.",
+            listOf(
+                Help("Receiving and playback",
+                    "How incoming speech is smoothed out before you hear it. The defaults suit " +
+                        "most situations; these settings are for experimenting."),
+                Help("Start delay",
+                    "Waits a moment before playing so late packets do not leave gaps. Longer is " +
+                        "smoother but adds delay. Auto adjusts itself."),
+                Help("Reorder hold",
+                    "How long to wait for a packet that arrives out of order, so it can be " +
+                        "played in the right place."),
+                Help("Fill dropouts",
+                    "When a packet is lost, plays a quieter repeat of the last sound instead of " +
+                        "silence."),
+                Help("Smooth timing",
+                    "Gently stretches or squeezes the speech so it stays ahead of any gaps."),
+                Help("Other audio",
+                    "What happens to music or other audio while someone is talking to you. How " +
+                        "well this works depends on the other app."),
+                Help("Roger beep volume",
+                    "The short beep you hear when someone finishes talking. Let go of the " +
+                        "slider to hear it.")
+            ),
             jitterSpinner,
-            note("Waits a moment before playing so late packets do not leave gaps. Longer is " +
-                "smoother but adds delay. Auto adjusts itself."),
             holdSpinner,
-            note("How long to wait for a packet that arrives out of order, so it can be played in " +
-                "the right place."),
             fillBox,
-            note("When a packet is lost, plays a quieter repeat of the last sound instead of silence."),
             smoothBox,
-            note("Gently stretches or squeezes the speech so it stays ahead of any gaps."),
             focusSpinner,
-            note("What happens to music or other audio while someone is talking to you. How well " +
-                "this works depends on the other app."),
             beepLabel,
-            beepBar,
-            note("The short beep you hear when someone finishes talking. Let go of the slider to " +
-                "hear it.")
+            beepBar
         ))
         root.addView(section(
             "Broadcast an audio file",
-            "Send an audio file over the channel instead of your voice, like a little radio " +
-                "station. Speech works well; music sounds poor because the compressor is " +
-                "designed for voices.",
+            listOf(
+                Help("Broadcast an audio file",
+                    "Send an audio file over the channel instead of your voice, like a little " +
+                        "radio station. Speech works well; music sounds poor because the " +
+                        "compressor is designed for voices."),
+                Help("Loop", "Loop repeats the file until you press Stop."),
+                Help("Improve file audio",
+                    "A cleaner conversion of the file, with the volume levelled out.")
+            ),
             pickButton,
             fileLabel,
             row(fileButton, loopToggle),
-            note("Loop repeats the file until you press Stop."),
-            enhanceBox,
-            note("A cleaner conversion of the file, with the volume levelled out.")
+            enhanceBox
         ))
         root.addView(section(
             "Stats",
-            "Counters since the app started, useful for judging how good the radio link is.",
-            statsView,
-            note("Missed: packets that never arrived. Repeats dropped: duplicate copies that were " +
-                "ignored. Reordered: packets that arrived out of order but were put right. Too " +
-                "late: packets that arrived after their moment had passed. Engine: the process " +
-                "number and how many playback threads are running (1 while listening, otherwise 0); " +
-                "please report it if it ever shows 2.")
+            listOf(
+                Help("Stats",
+                    "Counters since the app started, useful for judging how good the radio link " +
+                        "is."),
+                Help("What the numbers mean",
+                    "Missed: packets that never arrived. Repeats dropped: duplicate copies that " +
+                        "were ignored. Reordered: packets that arrived out of order but were put " +
+                        "right. Too late: packets that arrived after their moment had passed. " +
+                        "Engine: the process number and how many playback threads are running " +
+                        "(1 while listening, otherwise 0); please report it if it ever shows 2.")
+            ),
+            statsView
         ))
         root.addView(section(
             "Log",
-            "A running diary of what the app is doing. Handy if something is not working.",
+            listOf(
+                Help("Log",
+                    "A running diary of what the app is doing. Handy if something is not working.")
+            ),
             logView
         ))
         root.addView(section(
             "About and tools",
-            "What the app is, how it works, and the test bed we use to measure Bluetooth.",
+            listOf(
+                Help("About and tools",
+                    "What the app is, how it works, and the test bed we use to measure Bluetooth.")
+            ),
             aboutButton,
             testBedButton
         ))
@@ -880,14 +942,69 @@ class WalkieActivity : Activity() {
         cornerRadius = dp(radiusDp).toFloat()
     }
 
-    /** A line of small grey explanatory text. */
-    private fun note(text: String) = TextView(this).apply {
-        this.text = text
-        textSize = 12.5f
-        setTextColor(MUTED)
-        setLineSpacing(0f, 1.1f)
-        tag = NOTE_TAG
-        setPadding(0, dp(2), 0, dp(2))
+    /** One explanation in a card's help pop-up: a short heading and its text. */
+    private class Help(val title: String, val text: String)
+
+    /** The small round ? at the top of a card; tapping it opens that card's explanations. */
+    private fun helpButton(title: String, items: List<Help>): View = FrameLayout(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(44), dp(36))
+        contentDescription = "Help for $title"
+        isClickable = true
+        setOnClickListener { showHelp(title, items) }
+        addView(TextView(this@WalkieActivity).apply {
+            text = "?"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(ACCENT)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+                setStroke(dp(1), ACCENT)
+            }
+        }, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+    }
+
+    /** A pop-up with every explanation for a card, in sections. */
+    private fun showHelp(title: String, items: List<Help>) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(4), dp(22), dp(8))
+        }
+        items.forEachIndexed { i, h ->
+            box.addView(TextView(this).apply {
+                text = h.title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(ACCENT)
+                setPadding(0, if (i == 0) dp(4) else dp(14), 0, dp(2))
+            })
+            box.addView(TextView(this).apply {
+                text = h.text
+                textSize = 14f
+                setTextColor(INK)
+                setLineSpacing(0f, 1.1f)
+            })
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Light_Dialog_Alert)
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    /** A small heading with the ? button at its right, for cards that do not fold. */
+    private fun cardHeader(label: String, items: List<Help>): View = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        addView(TextView(this@WalkieActivity).apply {
+            text = label
+            textSize = 12f
+            letterSpacing = 0.1f
+            setTextColor(MUTED)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        addView(helpButton(label.lowercase().replaceFirstChar { it.uppercase() }, items))
     }
 
     /** A white rounded panel with a little shadow. */
@@ -901,15 +1018,16 @@ class WalkieActivity : Activity() {
         ).apply { topMargin = dp(10) }
     }
 
-    /** A card with a heading; tapping the heading folds or unfolds its contents. Starts unfolded. */
-    private fun section(title: String, hint: String, vararg views: View): View {
+    /**
+     * A card with a heading and a ? button that opens its explanations. Tapping the heading folds or
+     * unfolds the controls. Starts unfolded.
+     */
+    private fun section(title: String, help: List<Help>, vararg views: View): View {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        body.addView(note(hint))
         views.forEach {
-            // an explanatory note sits close under the control it explains
             body.addView(it, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = if (it.tag == NOTE_TAG) dp(1) else dp(8) })
+            ).apply { topMargin = dp(8) })
         }
         val header = TextView(this).apply {
             text = "\u25BC  $title"
@@ -917,6 +1035,7 @@ class WalkieActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ACCENT)
             setPadding(0, dp(4), 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         header.setOnClickListener {
             val open = body.visibility != View.VISIBLE
@@ -924,7 +1043,12 @@ class WalkieActivity : Activity() {
             header.text = (if (open) "\u25BC  " else "\u25B6  ") + title
         }
         return card().apply {
-            addView(header)
+            addView(LinearLayout(this@WalkieActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(header)
+                addView(helpButton(title, help))
+            })
             addView(body)
         }
     }
@@ -982,6 +1106,5 @@ class WalkieActivity : Activity() {
         val INK = Color.rgb(31, 41, 51)
         val MUTED = Color.rgb(107, 114, 128)
         const val REQ_AUDIO = 3
-        const val NOTE_TAG = "note"
     }
 }
