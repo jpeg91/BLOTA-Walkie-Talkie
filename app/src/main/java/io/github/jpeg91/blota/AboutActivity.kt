@@ -115,7 +115,7 @@ class AboutActivity : Activity() {
             code("microphone\n  -> 8,000 samples a second\n  -> optional clean-up\n" +
                 "  -> Codec 2 compression\n  -> 27-byte packets\n  -> Bluetooth advertising")
             sub("Receiving")
-            code("Bluetooth scanner\n  -> channel check\n  -> duplicates removed\n" +
+            code("Bluetooth scanner\n  -> channel check\n  -> follow one talker\n  -> duplicates removed\n" +
                 "  -> put back in order\n  -> short start delay\n  -> Codec 2 decoding\n  -> speaker")
             p("The same device does both jobs. While you are talking, the receiving side is " +
                 "muted, so the device never hears and re-sends its own voice.")
@@ -220,11 +220,15 @@ class AboutActivity : Activity() {
 
         root.addView(card("Receiving") {
             p("The scanner runs in its fastest mode and asks the device's Bluetooth chip to pass " +
-                "up only packets that carry the app's ID and your current channel. Everything " +
+                "up only packets that carry the app's ID, this version of the packet layout, " +
+                "your current channel and a type of data the app understands (speech). Everything " +
                 "else is dropped in hardware, which saves battery.")
             p("Radio is messy, so each packet then goes through a short pipeline:")
+            bullet("One talker. ", "The app follows the first talker it hears and ignores " +
+                "anyone else who talks at the same moment, like a radio. If the talker being " +
+                "followed goes quiet for a moment, a new talker can take over.")
             bullet("Duplicates. ", "A listener often hears the same packet twice, so the " +
-                "app remembers the last 128 sequence numbers and throws away repeats.")
+                "app remembers the last 32 sequence numbers and throws away repeats.")
             bullet("Reorder hold. ", "If packet 7 arrives before packet 6, the app waits a " +
                 "short time (100 milliseconds by default) for 6 to turn up, then plays them " +
                 "in the right order. If 6 never comes, it gives up on it.")
@@ -249,6 +253,9 @@ class AboutActivity : Activity() {
         root.addView(card("The extras") {
             bullet("Channel busy light. ", "Red while someone is being received, green when " +
                 "the channel is clear. Optionally it also stops you talking over them.")
+            bullet("Who is talking. ", "The main screen shows the talker number of whoever " +
+                "is being received (\"talker 7\"), and your own number while you transmit. " +
+                "It is a random number that changes every time, not a name.")
             bullet("Signal meter. ", "Shows how strong the sender's signal is, in dBm. Closer " +
                 "to zero is stronger; -60 is strong and -85 is weak.")
             bullet("Hands-free (VOX). ", "Listens to the microphone, learns the background " +
@@ -288,8 +295,10 @@ class AboutActivity : Activity() {
             bullet("Anyone can listen. ", "There is no encryption and no password. Anyone " +
                 "with this app, on your channel and in range, hears you. Channels are " +
                 "for tidiness, not privacy.")
-            bullet("You cannot tell who is talking, ", "and if two people talk at once, " +
-                "it will sound garbled, as on any radio.")
+            bullet("Only one talker is heard at a time. ", "Whoever starts first is followed " +
+                "and the other talker is ignored. The screen shows a random talker number, " +
+                "not a name, and it changes every time. Now and then two people pick the " +
+                "same number, and then they garble each other as on any radio.")
             bullet("Nobody confirms they heard you. ", "There is no reply from the " +
                 "listeners, so you cannot know who received what.")
             bullet("Range is modest. ", "Bluetooth is a short-range radio. Expect tens of " +
@@ -338,6 +347,9 @@ class AboutActivity : Activity() {
                 "the contributors. The full text is the LICENSE file in the source " +
                 "repository, with the notices for the software above in " +
                 "THIRD_PARTY_NOTICES.md.")
+            p("The source code is on GitHub, where bug reports and test results are welcome " +
+                "as issues:")
+            link("https://github.com/jpeg91/BLOTA-Walkie-Talkie")
         })
 
         // ---- dedication
@@ -450,14 +462,17 @@ class AboutActivity : Activity() {
         })
     }
 
-    /** Centred dedication, with the England flag on its own line at the bottom. */
+    /** Centred dedication in a card like the others, with the England flag on its own line at the bottom. */
     private fun dedication(): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            background = rounded(Color.WHITE, 16)
+            elevation = dp(2).toFloat()
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(36) }
+            ).apply { topMargin = dp(12) }
         }
         fun line(text: String) = TextView(this).apply {
             this.text = text
