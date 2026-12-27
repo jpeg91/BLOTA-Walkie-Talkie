@@ -13,7 +13,7 @@ The repository holds one app (one APK, one launcher icon):
 - **BLOTA Walkie-Talkie** is the real app. Hold a button to talk, release to end.
 - **BLE Lab** (the "test bed") is a measurement and listening toolkit, opened from the walkie-talkie screen. It's what I used to find out what real devices can do with advertising-based audio, and it produced the numbers the design is built on.
 
-> **Status:** Early working version (0.8). The walkie-talkie works between real devices, and voice comes through on both ends, including with the Android 7 device. The packet layout is called **BLOTA draft 1** and isn't locked, so it may still change, and when it does, old and new builds can't hear each other. **Use the same version on every device.** Defaults are now 1200 quality, 2 interleaved parallel sets and a 100 ms reorder hold, chosen from the v5 Big Test. A large set of optional extras (mic clean-up, smarter playback, replay, busy light and talk lockout, signal meter, audio focus, hands-free VOX, improved file audio, an A/B listening tool and a tidier screen) is built and builds in CI, but hasn't been properly listened to on the devices yet. The newest changes, untested until CI and the devices have seen them, are background running on by default, hands-free that can run with the screen off, and a Quit button. Range hasn't been measured. Please report bugs, and test results are very welcome. See `docs/PROJECT_STATUS.md` for the developer notes and `docs/PROTOCOL.md` for the packet format.
+> **Status:** Early working version (0.8). The walkie-talkie works between real devices, and voice comes through on both ends, including with the Android 7 device. The packet layout is called **BLOTA draft 2** and isn't locked. It's being tested on the `standard` branch against the old layout (draft 1) to check nothing got worse, and builds with different layouts can't hear each other. **Use the same version on every device.** Defaults are now 1200 quality, 2 interleaved parallel sets and a 100 ms reorder hold, chosen from the v5 Big Test. A large set of optional extras (mic clean-up, smarter playback, replay, busy light and talk lockout, signal meter, audio focus, hands-free VOX, improved file audio, an A/B listening tool and a tidier screen) is built and builds in CI, but hasn't been properly listened to on the devices yet. The newest changes, untested until CI and the devices have seen them, are background running on by default, hands-free that can run with the screen off, and a Quit button. Range hasn't been measured. Please report bugs, and test results are very welcome. Draft 2 itself (a 3-byte header with an application type, a talker tag and a 6-bit sequence number, and a 24-byte payload) is also untested on devices. See `docs/PROJECT_STATUS.md` for the developer notes, `docs/BLOTA.md` for the packet standard and `docs/WALKIE_TALKIE.md` for the voice format.
 
 ## What it does
 
@@ -25,7 +25,7 @@ Install the same build on two or more devices, open the app, and make sure they'
 
 While you're talking, the receiving side is muted, so your device never hears and re-sends its own voice.
 
-There's no sender name and no reply. If two people talk at once it sounds garbled, as on any radio, and nobody confirms they heard you. Channels are for tidiness, not privacy: there's no encryption and no password, so anyone with the app, on your channel and in range, hears you.
+There's no sender name and no reply, only a short random "talker N" number so receivers can tell two talkers apart. If two people talk at once, listeners follow whoever started first and don't hear the other, and nobody confirms they heard you. Channels are for tidiness, not privacy: there's no encryption and no password, so anyone with the app, on your channel and in range, hears you.
 
 ### Channels
 
@@ -77,6 +77,12 @@ Needs Android 8 or newer and multi-advertisement support. Anything else uses 1 s
 ### Channel busy light and talk lockout
 
 At the top of the screen a bar shows what the radio is doing: **red** while someone is being received, **green** when the channel is clear, **blue** while you're transmitting, and **grey** when you're not listening (so busy or clear isn't known).
+
+### Who is talking
+
+Each time someone starts talking, their device picks a random **talker tag** from 0 to 15 and sends it with every packet. The screen shows it as "talker N", in the busy bar and in the status line, and it shows your own tag while you're transmitting. Your device follows one talker at a time, like a real radio, and ignores anyone else who talks at the same moment; the busy bar says when a second talker is being ignored, and the stats count the ignored packets. If the talker being followed goes quiet for 0.6 s (say their last packet was lost), a new talker can take over.
+
+The tag is **not a name**. It's different every time the same person talks (a quick re-press gets a new one), only 16 exist, and now and then two people pick the same one, in which case they garble each other as before. A sender avoids tags it has heard or used in the last 30 seconds, so that's rare. A later version may show names. The help pop-up on the status card explains this on the screen too.
 
 **Talk lockout** refuses to start talking (hold-to-talk, lock talk, file broadcast) while someone else is being received. Off by default.
 
@@ -140,7 +146,7 @@ Speech works well. Music sounds poor, because Codec 2 is a speech codec and only
 
 ### Stats and log
 
-The screen is grouped into cards, and you can fold a card by tapping its heading. To keep the screen tidy, the explanations aren't on the cards themselves: every card has a small **?** button at the top, and tapping it opens a pop-up with the plain-language explanation of everything on that card, in sections. The stats card shows packets sent and received, missed packets (an estimate), repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after the receiver had played on), last signal strength, the VOX state, the mode being received, the start delay in use, underruns, how many packets smooth timing stretched or squeezed, and an **engine** line with the process number and how many playback threads are running (1 while listening, otherwise 0; if it ever shows 2, please report it). The log shows the last 12 lines, and each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
+The screen is grouped into cards, and you can fold a card by tapping its heading. To keep the screen tidy, the explanations aren't on the cards themselves: every card has a small **?** button at the top, and tapping it opens a pop-up with the plain-language explanation of everything on that card, in sections. The stats card shows packets sent and received, missed packets (an estimate), the talker heard and the tag you're using, packets ignored from other talkers, repeats dropped, **reordered (saved)** (a late packet turned up in time), **too late (lost)** (it turned up after the receiver had played on), last signal strength, the VOX state, the mode being received, the start delay in use, underruns, how many packets smooth timing stretched or squeezed, and an **engine** line with the process number and how many playback threads are running (1 while listening, otherwise 0; if it ever shows 2, please report it). The log shows the last 12 lines, and each transmission logs a line such as `sending: 1200, 2 set(s), interleaved`.
 
 ### BLE Lab (test bed)
 
@@ -206,7 +212,7 @@ Android 5.0 and newer, with Bluetooth Low Energy (the app declares it as require
 
 | Symptom | Try |
 |---|---|
-| Nothing received | Bluetooth on; permissions granted; Location services on (Android 6 to 11); same channel and same build (BLOTA draft 1); try the Lab with the hardware filter unticked. |
+| Nothing received | Bluetooth on; permissions granted; Location services on (Android 6 to 11); same channel and same build (BLOTA draft 2); try the Lab with the hardware filter unticked. |
 | "Codec 2 is not in this build" | The native library wasn't built. Open the **Build Codec 2 for Android** step in the Actions log and look for any `error:` lines. |
 | Lab says extended not supported | Expected on the Sony test devices; use legacy modes. |
 | `TOO_MANY_ADVERTISERS` | Stop transmitting, wait, retry or toggle Bluetooth. Using 3 sets uses 3 advertisers. |
@@ -237,14 +243,14 @@ These are the decisions the design rests on. Treat them as constraints unless ex
 | **Maximum compatibility** | Prefer a design that works on as many Android devices as possible, including old ones without BLE 5 extended advertising. |
 | **Legacy advertising** | Every device tested for sending and receiving lacks extended advertising, so the real app uses 31-byte legacy advertisements (27 bytes of manufacturer data). |
 | **Extended advertising parked** | A "Modern" mode using extended advertising (bigger packets, better audio) is possible later. Only one device available (an Android 10 device) supports it, so it can't be tested yet. It would be a separate switchable mode, and legacy stays as the fallback for every device. |
-| **No sender ID** | Packets don't say who is talking. Two people talking at once garble each other, as on a real shared channel. |
+| **Talker tag, not an identity** | Packets carry a short random talker tag (0-15) chosen each time someone starts talking, so a receiver can follow one talker and ignore another. It isn't a name or a device ID and changes every time. Names are meant to travel separately, in a reserved announce packet that isn't defined yet. |
 | **No FEC, no encryption, no authentication** | Raw radio semantics. A lost packet is a dropout. Protection comes only from repeats on air, optional parallel sets and the reorder hold. |
 | **Distributed as an APK** | App store policy isn't a constraint. |
 | **Root ignored for now** | A rooted device is available, but root-level tricks are postponed. |
 | **Measure, then decide** | Packet length, codec mode and other numbers come from lab data and listening tests on real devices. |
 | **Settings, not replacements** | New behaviours (quality modes, parallel sets, reorder hold, background running) are selectable so they can be compared. |
 
-The project began from an exploratory design that assumed BLE 5 extended advertising and optional encryption. The app differs from it: legacy advertising instead of BLE 5 extended, no encryption, and no sender ID. (A scanner has to set `setLegacy(false)` to receive extended advertisements at all.)
+The project began from an exploratory design that assumed BLE 5 extended advertising and optional encryption. The app differs from it: legacy advertising instead of BLE 5 extended, no encryption, and only a short random talker tag instead of a sender ID. (A scanner has to set `setLegacy(false)` to receive extended advertisements at all.)
 
 ### Why Bluetooth advertising?
 
@@ -252,40 +258,48 @@ Bluetooth was never designed for this. The only part of Bluetooth that can send 
 
 Each legacy advertisement can carry only 27 bytes of the app's own data, which is less than one line of a text message. Speech normally needs thousands of bytes every second. So the app squeezes your voice down to somewhere between about 90 and 300 bytes a second, chops it into small pieces, sends several pieces every second, and the other devices catch the pieces, put them back in order and turn them into sound again. Making that work on everyday devices, with no special hardware and no pairing, using a feature that was meant for something else, is the hard part.
 
-### The packet (BLOTA draft 1)
+### The packet (BLOTA draft 2)
 
-**BLOTA** stands for BLuetooth On The Air. It's the name of the way this app lays out its packets so they can travel inside Bluetooth advertisements. The protocol itself is just about sending small pieces of data to everyone in range. The Codec 2 speech is this walkie-talkie's own use of it. It's **draft 1**: an early version that may still change, and there's no version bit in the packet. A future incompatible version would use a different tag, so the two can never be confused.
+**BLOTA** stands for BLuetooth On The Air. It's a standard way to send small pieces of data to everyone in range inside Bluetooth advertisements, meant for any kind of data, not just voice. The walkie-talkie is its first application, so the Codec 2 speech format is the walkie-talkie's own business and lives in `docs/WALKIE_TALKIE.md`; the packet layer is in `docs/BLOTA.md`. It's **draft 2**: not locked yet. It replaces draft 1, which had a 2-byte header made for voice only, and the two can't hear each other.
 
 The packets use Manufacturer Specific Data with manufacturer ID `0xFFFF`. That's a value reserved for testing, used because this is an experiment, and another app using the same ID on the air could add noise. Having a fixed ID also lets the receiving device's Bluetooth chip throw away everything else in the air before the app ever sees it.
 
-A legacy advertisement is 31 bytes. Manufacturer data costs 4 bytes of overhead, leaving **27 bytes** (27 accepted, 28 rejected).
+A legacy advertisement is 31 bytes. Manufacturer data costs 4 bytes of overhead, leaving **27 bytes** (27 accepted, 28 rejected): a 3-byte header and a 24-byte payload.
 
-| Byte | Content |
-|---|---|
-| 0 | bits 7..3: channel (0-31); bits 2..1: audio mode (0 = 700C, 1 = 1200, 2 = 1600, 3 = 2400); bit 0: end-of-transmission flag |
-| 1 | sequence number (0-255, wraps; keeps counting across transmissions) |
-| 2-26 | audio: as many whole Codec 2 frames as fit in 200 bits, bit-packed and padded with zero bits to 25 bytes |
+| Byte | Bits | Field |
+|---|---|---|
+| 0 | 7..3 | channel (0-31) |
+| 0 | 2..1 | version (this draft sends 1; receivers drop any other) |
+| 0 | 0 | end flag (last packet of a stream) |
+| 1 | 7..2 | application type (0-63) |
+| 1 | 1..0 and 2 bits 7..6 | talker tag (0-15) |
+| 2 | 5..0 | sequence number (0-63, wraps) |
+| 3-26 | | payload, 24 bytes, defined by the application type |
 
-The receiver's hardware filter matches the channel bits only (mask `0xF8`), so the mode and end flag don't affect filtering. The first version (one fixed mode, 7-bit channel) is gone, and builds with different header layouts can't talk to each other. The audio is 8,000 samples a second, mono, 16-bit before encoding. `docs/PROTOCOL.md` has the full description, including the open questions for a locked version. Where the code and that document disagree, the code is right.
+Application types: 0 is reserved, 1 is reserved for an "announce" packet (a name for a talker tag), 2-15 are for future standard types, **16-31 are audio streams** (16 to 19 are voice: Codec 2 700C, 1200, 1600 and 2400), 32-47 are registered applications, 48-62 are for experiments (the Big Test uses 48 and 49) and 63 is an escape to extended types.
+
+Channel and version are in byte 0 and the type is in byte 1, so the receiving device's hardware filter can match all three before the app sees a packet (talker, sequence and end flag are ignored by it). The sequence number is only 6 bits because there's a talker tag in the header now and the receiver only needs to remember a short window of recent packets. `docs/BLOTA.md` has the full standard with examples, and where the code and those documents disagree, the code is right.
 
 ### Squeezing speech: Codec 2
 
 Codec 2 is an open-source speech compressor written for amateur radio. Instead of storing the sound wave, it measures how the voice is made: how high the pitch is, how loud it is, and the shape of the throat and mouth. It sends only those numbers, in tiny chunks of 20 or 40 thousandths of a second called frames, and the listening device rebuilds a voice from them. That's why the result sounds a little robotic, and why music sounds poor.
 
-A packet is fixed at 25 bytes (200 bits) of audio, so better quality means less speech per packet and therefore more packets per second:
+A packet's payload is fixed at 24 bytes (192 bits) of audio, so better quality means less speech per packet and therefore more packets per second:
 
 | Mode | Bits per frame | Frame | Frames per packet | Speech per packet | Packets per second |
 |---|---|---|---|---|---|
-| 700C | 28 | 40 ms | 7 | 280 ms | about 3.6 |
-| 1200 | 48 | 40 ms | 4 | 160 ms | about 6 |
-| 1600 | 64 | 40 ms | 3 | 120 ms | about 8 |
-| 2400 | 48 | 20 ms | 4 | 80 ms | about 12 |
+| 700C | 28 | 40 ms | 6 | 240 ms | about 4.2 |
+| 1200 | 48 | 40 ms | 4 | 160 ms | about 6.3 |
+| 1600 | 64 | 40 ms | 3 | 120 ms | about 8.3 |
+| 2400 | 48 | 20 ms | 4 | 80 ms | 12.5 |
+
+The 24-byte payload is what the 3-byte header leaves. 1200, 1600 and 2400 fit it exactly (4 times 48, 3 times 64, 4 times 48 bits), and 700C uses 168 of the 192 bits. In draft 1 the payload was 25 bytes and 700C carried 7 frames (280 ms), so 700C now needs about 17% more packets a second.
 
 ### Sending
 
 While you hold the button, a capture thread reads the microphone in 20 or 40 ms frames (recording at 8 kHz where it can, otherwise at 16 or 48 kHz and averaging down), compresses them with Codec 2 in the chosen mode, gathers enough frames for one packet and hands it to Bluetooth. Audio capture paces the packets. The advertisement is updated for every new packet: in place on Android 8 and newer, and stopped and restarted below that, which is slower and one reason older devices make weaker senders.
 
-On release the last partial packet is padded with silence, flagged as the end, and kept on air for about 350 ms so listeners get several chances to hear it. A quick re-press keeps the advertisement running.
+Each transmission starts by picking a talker tag at random, avoiding tags heard on the channel or used by this device in the last 30 seconds. On release the last partial packet is padded with silence, flagged as the end, and kept on air for about 350 ms so listeners get several chances to hear it. A quick re-press keeps the advertisement running (with a new tag).
 
 Android can't advertise faster than about every 100 ms per advertising set, so fast packet rates lose packets. Two ways to get more through:
 
@@ -298,14 +312,15 @@ Interleaving can make packets arrive out of order. The reorder hold handles that
 
 The scanner runs in its fastest mode and asks the device's Bluetooth chip to pass up only packets that carry the app's ID and your current channel. Everything else is dropped in hardware, which saves battery. Then each packet goes through a short pipeline:
 
-1. **Duplicates.** A listener often hears the same packet twice, so the app remembers the last 128 sequence numbers and throws away repeats.
-2. **Reorder hold.** A packet that arrives ahead of a missing earlier one waits up to the hold time for it. If it turns up, both play in order. If not, the receiver gives up, fills the gap and plays on.
-3. **Gap fill.** A missing packet becomes silence (or a quieter repeat of the previous one, if you choose), the length of the last packet, so speech timing stays natural. At most 3 packets in a row are covered.
-4. **Start delay.** Playback of a new transmission is held back a little (fixed or auto).
-5. **Decode.** Each packet is decoded with the decoder for the mode in its header and queued for playback.
-6. **Smooth timing** (optional). When the cushion of buffered audio drops below half the start delay, the next packet is stretched by one or two pitch periods (two if it's below a quarter). When it's more than 350 ms over the start delay, a packet is squeezed (two periods if it's over 700 ms). Each operation changes the length by about 4 to 18 ms.
+1. **One talker.** The first talker heard is followed; packets with another talker tag are ignored while they're being received (a new talker can take over once the one being followed has been quiet for 0.6 s). Late packets from a talker who has just finished are ignored for 2 s.
+2. **Duplicates.** A listener often hears the same packet twice, so the app remembers the last 32 sequence numbers and throws away repeats.
+3. **Reorder hold.** A packet that arrives ahead of a missing earlier one waits up to the hold time for it. If it turns up, both play in order. If not, the receiver gives up, fills the gap and plays on.
+4. **Gap fill.** A missing packet becomes silence (or a quieter repeat of the previous one, if you choose), the length of the last packet, so speech timing stays natural. At most 3 packets in a row are covered.
+5. **Start delay.** Playback of a new transmission is held back a little (fixed or auto).
+6. **Decode.** Each packet is decoded with the decoder for the mode that its type names and queued for playback.
+7. **Smooth timing** (optional). When the cushion of buffered audio drops below half the start delay, the next packet is stretched by one or two pitch periods (two if it's below a quarter). When it's more than 350 ms over the start delay, a packet is squeezed (two periods if it's over 700 ms). Each operation changes the length by about 4 to 18 ms.
 
-A packet with the end flag ends the transmission with the roger beep. If it's lost, 1.5 s of quiet ends the transmission instead. Packets of a transmission that has just ended (still on the air, or repeats) are ignored for 2 s so they can't start a phantom transmission. Incoming audio is muted while you're talking.
+A packet with the end flag ends the transmission with the roger beep. If it's lost, 1.5 s of quiet ends the transmission instead. Incoming audio is muted while you're talking.
 
 ### Hands-free (VOX) in detail
 
@@ -324,6 +339,8 @@ The receiver, the transmitter and the hands-free mode live in a process-wide hol
 **Playback guard.** Each playback thread checks that it's still the current one, so a quick stop and start of listening can never leave two threads sharing the queue. The engine line in the stats counts live playback threads, to catch it if one ever slips through.
 
 ### What we measured
+
+All the measurements below were taken with draft 1 (the 2-byte header, 25-byte payload and 8-bit sequence number), before the header changed. The loss figures for 1200, 1600 and 2400 should carry over because those packets are the same size and rate; 700C packets were 280 ms then and are 240 ms now. They'll be repeated on draft 2.
 
 Test devices: **Sony I3113** (Android 16, arm64, an Xperia 10) and **Sony G3311** (Android 7.0, believed to be an Xperia L1). Neither supports extended advertising; both support multi-advertisement and hardware filtering. A device running Android 12 was also used for listening tests with the Xperia 10, and an Android 10 device supports extended advertising (not yet characterised). The Android 7 device works for sending and receiving, and the 32-bit Codec 2 library loads on it.
 
@@ -397,7 +414,7 @@ Observations:
 - 240 ms packets at 15% loss: mostly clear with a few hard-to-hear bits.
 - 280 ms at 5% loss: very clear.
 
-Over-the-air listening notes so far: 700C is legible but low quality; the higher modes have been built but their sound hasn't been properly judged; interleaved sets sounded choppier than other modes before the reorder hold. Mouth-to-ear delay is roughly 0.6-0.7 s at 700C (280 ms capture, up to 100 ms advertising delay, start delay) and varies with the mode and the reorder hold.
+Over-the-air listening notes so far: 700C is legible but low quality; the higher modes have been built but their sound hasn't been properly judged; interleaved sets sounded choppier than other modes before the reorder hold. Mouth-to-ear delay is roughly 0.6-0.7 s at 700C (240 ms capture on draft 2, 280 ms on draft 1, up to 100 ms advertising delay, start delay) and varies with the mode and the reorder hold.
 
 </details>
 
@@ -415,7 +432,7 @@ Open it from the walkie-talkie screen with **Open test bed (BLE Lab)**. It repor
 
 ### Big Test (automatic, two devices)
 
-Start **Big Test - Receive** on one device and **Big Test - Send** on the other (same build on both; there's a schedule-version check, currently version 5). Optional note field (for example "1 m" or "in pocket") travels in the report. The run takes roughly 6 to 7 minutes. Each step lasts 10 s with a short pause between steps:
+Start **Big Test - Receive** on one device and **Big Test - Send** on the other (same build on both; there's a schedule-version check, currently version 6). Optional note field (for example "1 m" or "in pocket") travels in the report. The run takes roughly 6 to 7 minutes. Each step lasts 10 s with a short pause between steps:
 
 | # | Step |
 |---|---|
@@ -429,7 +446,7 @@ Start **Big Test - Receive** on one device and **Big Test - Send** on the other 
 | 27-28 | extended set 200 ms, and with Coded PHY (skipped if unsupported) |
 | 29 | legacy set 200 ms again, to show run-to-run variation |
 
-Every test packet carries a run id and step number, so the receiver sorts packets into steps without any clock sync. After the last step the sender broadcasts its own results as a small chunked "report carousel" for 20 s. The receiver assembles it and prints one combined report with exact loss figures. Senders on Android below 8 run the legacy-set steps as stop/start and the report says so. **Stop Big Test** ends a run early.
+Test packets have a BLOTA draft 2 header (channel 0, experimental types 48 and 49) followed by the test's own fields. Every test packet carries a run id and step number, so the receiver sorts packets into steps without any clock sync. After the last step the sender broadcasts its own results as a small chunked "report carousel" for 20 s. The receiver assembles it and prints one combined report with exact loss figures. Senders on Android below 8 run the legacy-set steps as stop/start and the report says so. **Stop Big Test** ends a run early.
 
 For each step the receiver report has the plain loss figure plus a line **"walkie loss, reorder hold 0/100/150/200/250 ms (0 = off)"**. The arrivals are replayed through the same reorder logic as the walkie-talkie, so it shows what speech would really lose (late packets count as lost when the hold is off) and how much each hold time wins back.
 
@@ -508,7 +525,8 @@ The app has no dependencies other than Codec 2.
 ├── scripts/build-codec2-android.sh  cross-compiles Codec 2 and wraps it in libcodec2jni.so
 ├── docs/
 │   ├── PROJECT_STATUS.md            project status, decisions, measurements, next steps
-│   └── PROTOCOL.md                  BLOTA draft 1 packet format
+│   ├── BLOTA.md                     the BLOTA standard (packet layer, type registry)
+│   └── WALKIE_TALKIE.md             the walkie-talkie's voice format
 ├── licenses/LGPL-2.1.txt            licence text for Codec 2
 ├── app/
 │   ├── build.gradle.kts
@@ -525,7 +543,8 @@ The app has no dependencies other than Codec 2.
 │           ├── WalkieRx.kt          receive engine (scanner, de-dupe, reorder hold, decode, playback, replay, audio focus)
 │           ├── TimeStretch.kt       pitch-period add/remove used by smooth timing
 │           ├── Vox.kt               hands-free mode (mic level trigger, pre-roll) and its frame source
-│           ├── WalkieProtocol.kt    packet format constants and helpers
+│           ├── Blota.kt             the BLOTA packet layer: header, types, hardware scan filter
+│           ├── WalkieProtocol.kt    the walkie-talkie's voice format: modes, types 16-19
 │           ├── InterleaveTx.kt      advertising sets that take turns
 │           ├── AudioImport.kt       audio file decoding (optional clean resampling and level matching) and real-time file source
 │           ├── MainActivity.kt      BLE Lab screen (manual TX/RX, Big Test controls, Voice Lab UI)
@@ -546,10 +565,10 @@ The app has no dependencies other than Codec 2.
 
 ## Known limits
 
-- One transmitter per channel at a time. Simultaneous talkers garble each other, and you can't tell who is talking.
+- One talker at a time per channel. A receiver follows the first talker and ignores others, who therefore aren't heard at all, and the talker tag is a short random number and not a name.
 - Anyone in range on your channel can listen. There's no encryption or password.
 - It's not for emergencies or safety. It's an experimental app with no guarantee that anyone hears you, and nobody confirms they heard you.
-- Sender and receiver must run builds with the same header layout (BLOTA draft 1).
+- Sender and receiver must run builds with the same header layout (BLOTA draft 2; draft 1 builds can't hear it).
 - Results come from two device models only. Other hardware may differ a lot.
 - The old device (Android 7) as a sender can't use parallel sets effectively and loses a lot at fast packet rates. As a receiver it hears only about half of the advertisements.
 - The extended-advertising tier, periodic advertising and Coded PHY are untested, because only one available device supports extended advertising.
@@ -566,11 +585,12 @@ The app has no dependencies other than Codec 2.
 
 *Not necessarily in order, and none of it is decided yet.*
 - Confirm the new defaults (1200, 2 interleaved, 100 ms hold) by ear and at range, against 700C, using the A/B tool
-- Big Test schedule v6: add 280 ms rows so 700C gets the same comparison as the other modes (single set, 2 and 3 parallel, 2 and 3 interleaved)
+- Big Test schedule v7: add 240 ms rows so 700C gets the same comparison as the other modes (single set, 2 and 3 parallel, 2 and 3 interleaved), and repeat the draft 1 tables on draft 2
 - Field results for the newest extras, including a walk-away range test
 - Better loss concealment (repeat the last pitch period with a fade), an optional noise gate before the codec, send-side and receive-side level evening; silence versus previous-audio fill, and the default start delay
 - A "Modern" mode using BLE 5 extended advertising (up to 255 bytes per packet, better audio), once a second device that supports it is available to test against
-- Decide when to lock BLOTA draft 1, and whether to split a generic transport header from the application payload
+- Lock the BLOTA packet layer just before the first public release, once draft 2 has been field-tested against draft 1
+- The BLOTA announce packet (a name for a talker tag), so the screen can show names, and the first non-voice application with its message layer
 - A registered manufacturer ID instead of the testing ID `0xFFFF`
 - Periodic advertising as an alternative transport
 - Other transports (Wi-Fi Aware, Wi-Fi multicast) behind the same interface
