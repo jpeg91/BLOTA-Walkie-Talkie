@@ -149,10 +149,10 @@ class AboutActivity : Activity() {
                 "frames. The listening device rebuilds a voice from the numbers. That is why " +
                 "the result sounds a little robotic, and why music sounds poor: the codec " +
                 "only knows how to describe a human voice.")
-            p("There are four quality settings. Each packet has room for 200 bits of audio, " +
+            p("There are four quality settings. Each packet has room for 192 bits of audio, " +
                 "so a better setting, which needs more bits for each moment of speech, fits " +
                 "less speech into a packet. That means more packets a second:")
-            code("700C   7 frames   280 ms of speech per packet\n" +
+            code("700C   6 frames   240 ms of speech per packet\n" +
                 "1200   4 frames   160 ms\n" +
                 "1600   3 frames   120 ms\n" +
                 "2400   4 frames    80 ms   (experimental)")
@@ -163,16 +163,24 @@ class AboutActivity : Activity() {
         root.addView(card("The packet") {
             p("Every packet is exactly 27 bytes:")
             code("byte 1      channel (5 bits, 0 to 31)\n" +
-                "            quality (2 bits)\n" +
+                "            version (2 bits)\n" +
                 "            end-of-talk flag (1 bit)\n" +
-                "byte 2      sequence number, 0 to 255,\n" +
+                "byte 2      type of data (6 bits)\n" +
+                "            talker number, first 2 of 4 bits\n" +
+                "byte 3      talker number, last 2 bits\n" +
+                "            sequence number, 0 to 63,\n" +
                 "            counting round and round\n" +
-                "bytes 3-27  25 bytes of compressed audio")
-            p("The channel lets listeners ignore other channels. The quality travels in every " +
-                "packet, so a listener automatically follows whatever the sender chose. The " +
-                "sequence number is how the receiver spots repeats, missing packets and " +
-                "packets that arrived in the wrong order. The end-of-talk flag is what " +
-                "triggers the beep.")
+                "bytes 4-27  24 bytes of compressed audio")
+            p("The channel lets listeners ignore other channels. The type says what the data " +
+                "is, and for speech it also says which quality was used, so a listener " +
+                "automatically follows whatever the sender chose. The sequence number is how " +
+                "the receiver spots repeats, missing packets and packets that arrived in the " +
+                "wrong order. The end-of-talk flag is what triggers the beep.")
+            p("The talker number is a random number from 0 to 15 that a device picks each " +
+                "time someone starts talking. It lets a listener follow one talker and ignore " +
+                "anyone else who talks at the same moment, and it is shown on the main screen " +
+                "as \"talker N\". It is not a name: it changes every time, and now and then " +
+                "two people pick the same one.")
             p("There is deliberately no sender name, no acknowledgement, no error correction " +
                 "and no encryption. It behaves like a shared analogue radio channel.")
         })
@@ -181,8 +189,9 @@ class AboutActivity : Activity() {
             p("BLOTA stands for BLuetooth On The Air. It is the name of the way this app " +
                 "lays out its packets so they can travel inside Bluetooth announcements. The " +
                 "protocol itself is just about sending small pieces of data to everyone in " +
-                "range; the Codec 2 speech is this walkie-talkie's own use of it.")
-            p("This is draft 1. It is an early version and may still change. If it does, " +
+                "range, whatever the data is; the Codec 2 speech is this walkie-talkie's own " +
+                "use of it.")
+            p("This is draft 2. It is an early version and may still change. If it does, " +
                 "builds that use different drafts will not be able to hear each other.")
         })
 
@@ -289,7 +298,7 @@ class AboutActivity : Activity() {
             bullet("Do not rely on it for emergencies or safety. ", "It is an experimental " +
                 "app with no guarantee that anyone hears you.")
             bullet("Early version. ", "This is an early working version. The packet layout " +
-                "(BLOTA draft 1) and the settings may change, and when the layout changes, " +
+                "(BLOTA draft 2) and the settings may change, and when the layout changes, " +
                 "old and new builds cannot hear each other. Use the same version on every " +
                 "device.")
             bullet("Permissions. ", "Nearby devices (or on Android 6 to 11, Location, which " +

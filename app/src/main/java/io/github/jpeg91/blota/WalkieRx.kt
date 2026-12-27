@@ -166,6 +166,7 @@ internal class WalkieRx(
                 clearQueue()
                 abandonFocusNow()
                 active = false
+                currentTalker = -1
                 held.clear()
                 handler.removeCallbacks(flushRunnable)
             }
@@ -226,18 +227,42 @@ internal class WalkieRx(
     val playbackThreads: Int get() = liveThreads.get()
 
     // transmission state, main thread only
-    private class Held(val d: ByteArray, val arrivedMs: Long)
+    private class Held(val d: ByteArray, val h: Blota.Header, val arrivedMs: Long)
 
     private val held = HashMap<Int, Held>() // early packets waiting for a missing earlier one, by seq
-    private val seen = BooleanArray(256) // sequence numbers played in the last 128 positions
+    private val seen = BooleanArray(Blota.SEQ_SIZE) // sequence numbers played in the last 32 positions
     private val flushRunnable = Runnable { flushHeld() }
     @Volatile
     private var active = false
     private var lastSeq = 0
     private var lastPacketMs = 0L
     private var lastPcm: ShortArray? = null
-    private var endedSeq = -1
+    private var endedTag = -1 // the talker of the transmission that just ended; its late packets are ignored
     private var endedMs = 0L
+
+    // who is talking: the tag of the talker being followed, and what we know about others on the channel
+    @Volatile
+    var currentTalker = -1
+        private set
+
+    /** The tag of the last talker we followed (stays after they finish). */
+    var lastTalker = -1
+        private set
+
+    /** Packets ignored because someone else was already being followed. */
+    var otherTalkerPackets = 0
+        private set
+    private var otherTag = -1
+    private var otherTagMs = 0L
+
+    /** The tag of a second talker heard in the last two seconds, or -1. */
+    val otherTalker: Int
+        get() = if (otherTag >= 0 && SystemClock.elapsedRealtime() - otherTagMs < 2000) otherTag else -1
+
+    // when each talker tag was last heard on this channel (0 = never), so a new talker can avoid them
+    private val tagHeardMs = LongArray(Blota.TAG_COUNT)
+
+    fun tagLastHeard(tag: Int): Long = tagHeardMs[tag and 0x0F]
 
     val isListening get() = scanning
 
@@ -295,6 +320,7 @@ internal class WalkieRx(
         stopReplay()
         clearQueue()
         active = false
+        currentTalker = -1
         held.clear()
         handler.removeCallbacks(flushRunnable)
         abandonFocusNow()
@@ -315,6 +341,9 @@ internal class WalkieRx(
         }
         clearQueue()
         active = false
+        currentTalker = -1
+        otherTag = -1
+        tagHeardMs.fill(0L) // talkers on another channel are different people
         held.clear()
         handler.removeCallbacks(flushRunnable)
         onState("listening on channel $currentChannel")
@@ -322,13 +351,8 @@ internal class WalkieRx(
 
     private fun startScan() {
         val scanner = adapter.bluetoothLeScanner ?: return
-        val filter = ScanFilter.Builder()
-            .setManufacturerData(
-                MFR_ID,
-                byteArrayOf((currentChannel shl 3).toByte()),
-                byteArrayOf(0xF8.toByte()) // channel bits only; mode and end flag are ignored
-            )
-            .build()
+        // the chip passes up only this channel, this BLOTA version and voice types; talker, sequence and end flag are ignored
+        val filter = WalkieProtocol.scanFilter(currentChannel)
         val sb = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
         if (Build.VERSION.SDK_INT >= 23) {
             sb.setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
@@ -347,30 +371,49 @@ internal class WalkieRx(
     private fun handle(r: ScanResult) {
         if (muted) return
         val d = r.scanRecord?.getManufacturerSpecificData(MFR_ID) ?: return
-        if (d.size < WalkieProtocol.PACKET_BYTES) return
-        if (WalkieProtocol.channelOf(d[0]) != currentChannel) return
+        if (d.size < Blota.PACKET_BYTES) return
+        val h = Blota.parse(d) ?: return // too short, or another BLOTA version
+        if (h.channel != currentChannel) return
+        if (WalkieProtocol.modeOfType(h.type) < 0) return // not a voice packet
         val now = SystemClock.elapsedRealtime()
         noteRssi(r.rssi, now)
+        tagHeardMs[h.tag] = now
+
+        // follow one talker at a time, like a radio: anyone else who talks at the same time is ignored
+        if (active && h.tag != currentTalker) {
+            if (now - lastPacketMs > TAKEOVER_MS) {
+                // the talker we were following has gone quiet (their last packet may have been lost): let this one in
+                enqueue(endChunk)
+                finish(lastSeq)
+            } else {
+                otherTalkerPackets++
+                otherTag = h.tag
+                otherTagMs = now
+                return
+            }
+        }
+        // late packets of the transmission that has just ended must not start a new one
+        if (!active && h.tag == endedTag && now - endedMs < IGNORE_AFTER_END_MS) return
         if (active) addTxRssi(r.rssi)
 
         if (holdMs <= 0 || !active) {
-            process(d, now) // no reordering, or the first packet of a transmission
+            process(d, h, now) // no reordering, or the first packet of a transmission
             return
         }
-        val seq = d[1].toInt() and 0xFF
-        val ahead = (seq - (lastSeq + 1)) and 0xFF // 0 = exactly the packet we are waiting for
+        val seq = h.seq
+        val ahead = (seq - (lastSeq + 1)) and Blota.SEQ_MASK // 0 = exactly the packet we are waiting for
         when {
             ahead == 0 -> {
                 if (held.isNotEmpty()) reordered++ // the missing packet turned up; the ones behind it can play
-                process(d, now)
+                process(d, h, now)
                 drainConsecutive(now)
                 scheduleFlush(now)
             }
-            ahead < 128 -> { // ahead of a missing packet: wait for it
+            ahead < Blota.SEQ_HALF -> { // ahead of a missing packet: wait for it
                 if (held.containsKey(seq)) {
                     repeats++
                 } else {
-                    held[seq] = Held(d, now)
+                    held[seq] = Held(d, h, now)
                     scheduleFlush(now)
                 }
             }
@@ -381,9 +424,9 @@ internal class WalkieRx(
     /** Plays packets that were waiting, as long as each is the one that comes next. */
     private fun drainConsecutive(now: Long) {
         while (active) {
-            val next = (lastSeq + 1) and 0xFF
+            val next = (lastSeq + 1) and Blota.SEQ_MASK
             val h = held.remove(next) ?: break
-            process(h.d, now)
+            process(h.d, h.h, now)
         }
     }
 
@@ -400,10 +443,10 @@ internal class WalkieRx(
         while (active && held.isNotEmpty()) {
             val oldest = held.values.minOf { it.arrivedMs }
             if (now - oldest < holdMs) break
-            val base = (lastSeq + 1) and 0xFF
-            val seq = held.keys.minByOrNull { (it - base) and 0xFF } ?: break
+            val base = (lastSeq + 1) and Blota.SEQ_MASK
+            val seq = held.keys.minByOrNull { (it - base) and Blota.SEQ_MASK } ?: break
             val h = held.remove(seq) ?: break
-            process(h.d, now) // fills the gap in front of it
+            process(h.d, h.h, now) // fills the gap in front of it
             drainConsecutive(now)
         }
         scheduleFlush(now)
@@ -414,23 +457,20 @@ internal class WalkieRx(
         if (seen[seq]) repeats++ else tooLate++
     }
 
-    private fun process(d: ByteArray, now: Long) {
-        val seq = d[1].toInt() and 0xFF
-        val eot = WalkieProtocol.isEot(d[0])
-        val mode = WalkieProtocol.modeOf(d[0])
+    private fun process(d: ByteArray, h: Blota.Header, now: Long) {
+        val seq = h.seq
+        val eot = h.end
+        val mode = WalkieProtocol.modeOfType(h.type)
 
         var missing = 0
         if (active) {
-            val diff = (seq - lastSeq) and 0xFF
-            if (diff == 0 || diff >= 128) { // repeat of a packet we already have, or an old one
+            val diff = (seq - lastSeq) and Blota.SEQ_MASK
+            if (diff == 0 || diff >= Blota.SEQ_HALF) { // repeat of a packet we already have, or an old one
                 noteOld(seq)
                 return
             }
             missing = diff - 1
         } else {
-            // packets of the transmission that just ended (repeats, or older ones still on the air) must
-            // not start a new one; the next real transmission carries on from the next sequence number
-            if (endedSeq >= 0 && now - endedMs < 2000 && ((endedSeq - seq) and 0xFF) < 128) return
             clearQueue()
             enqueue(startChunk)
             txRssiSum = 0
@@ -455,11 +495,13 @@ internal class WalkieRx(
         received++
         lastSeq = seq
         seen[seq] = true
-        seen[(seq + 128) and 0xFF] = false
+        seen[(seq + Blota.SEQ_HALF) and Blota.SEQ_MASK] = false
         lastPacketMs = now
         if (!active) {
             active = true
-            onState("receiving on channel $currentChannel")
+            currentTalker = h.tag
+            lastTalker = h.tag
+            onState("receiving on channel $currentChannel, talker ${h.tag}")
         }
         if (eot) {
             enqueue(Chunk(rogerBeep(), KIND_BEEP))
@@ -470,9 +512,10 @@ internal class WalkieRx(
 
     private fun finish(seq: Int) {
         active = false
+        endedTag = currentTalker
+        currentTalker = -1
         held.clear()
         handler.removeCallbacks(flushRunnable)
-        endedSeq = seq
         endedMs = SystemClock.elapsedRealtime()
         val got = received - txRecv0
         val missed = lostEstimate - txLost0
@@ -482,12 +525,12 @@ internal class WalkieRx(
         } else {
             ""
         }
-        lastTxSummary = "$got packets, ~$missed missed ($pct%)$sig"
+        lastTxSummary = "talker $endedTag, $got packets, ~$missed missed ($pct%)$sig"
         say("radio: $lastTxSummary")
         onState("listening on channel $currentChannel")
     }
 
-    private fun framesPerPacket(c: Codec2Codec) = (WalkieProtocol.AUDIO_BYTES * 8) / c.bitsPerFrame
+    private fun framesPerPacket(c: Codec2Codec) = (Blota.PAYLOAD_BYTES * 8) / c.bitsPerFrame
 
     private fun codecFor(mode: Int): Codec2Codec =
         codecs.getOrPut(mode) { Codec2Codec(WalkieProtocol.MODES[mode]) }
@@ -499,10 +542,7 @@ internal class WalkieRx(
             return null
         }
         val per = framesPerPacket(c)
-        val audio = d.copyOfRange(
-            WalkieProtocol.HEADER_BYTES,
-            WalkieProtocol.HEADER_BYTES + WalkieProtocol.AUDIO_BYTES
-        )
+        val audio = d.copyOfRange(Blota.HEADER_BYTES, Blota.HEADER_BYTES + Blota.PAYLOAD_BYTES)
         val frames = BitPack.unpack(audio, per, c.bitsPerFrame)
         val out = ShortArray(per * c.frameSamples)
         for (i in 0 until per) {
@@ -517,7 +557,7 @@ internal class WalkieRx(
         if (fillWithPrevious && prev != null) {
             return ShortArray(prev.size) { (prev[it] / 2).toShort() }
         }
-        return ShortArray(prev?.size ?: 2240) // silence the length of the last packet
+        return ShortArray(prev?.size ?: WalkieProtocol.DEFAULT_PACKET_SAMPLES) // silence the length of the last packet
     }
 
     /** Plays one roger beep right now (for the volume slider), whether or not we are listening. */
@@ -822,6 +862,8 @@ internal class WalkieRx(
         const val KIND_SPEECH = 2
         const val KIND_FILL = 3
         const val KIND_BEEP = 4
+        const val TAKEOVER_MS = 600L // a new talker may take over once the one we follow has been quiet this long
+        const val IGNORE_AFTER_END_MS = 2000L // late packets of a talker who has just finished are ignored this long
         const val AUTO_MIN_MS = 100
         const val AUTO_MAX_MS = 400
         const val MAX_REPLAY_SAMPLES = 8000 * 120 // two minutes

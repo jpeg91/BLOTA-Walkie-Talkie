@@ -22,17 +22,21 @@ import java.util.Random
 // "report carousel", so the receiver can print one combined report for both devices.
 // The carousel runs only after the measurements, so it never disturbs them.
 //
-// Packet layout (manufacturer data 0xFFFF):
-//   test packet   : [0]=channel(1) [1]=seq [2]=1 [3]=runId [4]=step [5]=schedule version, rest filler
-//   report chunk  : [0]=channel(1) [1]=seq [2]=2 [3]=runId [4]=chunk index [5]=chunk count, then data
+// Packet layout (manufacturer data 0xFFFF): a BLOTA draft 2 header (3 bytes: channel 0, experimental
+// type 48 for test packets or 49 for report chunks) followed by the test's own fields. The test keeps
+// its own 8-bit sequence number, because one step sends more than the header's 64 packets:
+//   test packet   : [0..2]=BLOTA header [3]=seq [4]=runId [5]=step [6]=schedule version, rest filler
+//   report chunk  : [0..2]=BLOTA header [3]=seq [4]=runId [5]=chunk index [6]=chunk count, then data
 
-internal const val BT_VERSION = 5
-private const val T_TEST = 1
-private const val T_REPORT = 2
+internal const val BT_VERSION = 6
+private const val BT_CHANNEL = 0
+private const val TYPE_TEST = Blota.TYPE_EXPERIMENTAL_FIRST // 48
+private const val TYPE_REPORT = Blota.TYPE_EXPERIMENTAL_FIRST + 1 // 49
+private const val BT_HEADER = 7 // BLOTA header plus the test's seq, run id and two more bytes
 private const val REPORT_SECONDS = 20
 private const val STEP_SEC = 10 // numbers settle well before this; keep durationSec * 1000 / intervalMs under 256
 private const val REPORT_INTERVAL_MS = 120L
-private const val CHUNK_DATA = 21
+private const val CHUNK_DATA = 20 // 27 bytes minus BT_HEADER
 
 private const val ST_PENDING = 0
 private const val ST_RAN = 1
@@ -136,7 +140,7 @@ private fun simulateHold(arr: List<Long>, holdMs: Int): Int {
 
     fun drain() {
         while (true) {
-            val next = (lastSeq + 1) and 0xFF
+            val next = (lastSeq + 1) and Blota.SEQ_MASK
             if (held.remove(next) == null) break
             release(next)
         }
@@ -146,8 +150,8 @@ private fun simulateHold(arr: List<Long>, holdMs: Int): Int {
         while (held.isNotEmpty()) {
             val oldest = held.values.minOrNull() ?: break
             if (oldest + holdMs > now) break
-            val base = (lastSeq + 1) and 0xFF
-            val seq = held.keys.minByOrNull { (it - base) and 0xFF } ?: break
+            val base = (lastSeq + 1) and Blota.SEQ_MASK
+            val seq = held.keys.minByOrNull { (it - base) and Blota.SEQ_MASK } ?: break
             held.remove(seq)
             release(seq)
             drain()
@@ -156,7 +160,7 @@ private fun simulateHold(arr: List<Long>, holdMs: Int): Int {
 
     for (a in arr) {
         val t = a shr 8
-        val seq = (a and 0xFF).toInt()
+        val seq = (a and Blota.SEQ_MASK.toLong()).toInt() // the walkie-talkie sees only the low 6 bits
         if (holdMs > 0) flush(t)
         if (!started) {
             started = true
@@ -164,17 +168,17 @@ private fun simulateHold(arr: List<Long>, holdMs: Int): Int {
             continue
         }
         if (holdMs <= 0) {
-            val diff = (seq - lastSeq) and 0xFF
-            if (diff != 0 && diff < 128) release(seq)
+            val diff = (seq - lastSeq) and Blota.SEQ_MASK
+            if (diff != 0 && diff < Blota.SEQ_HALF) release(seq)
             continue
         }
-        val ahead = (seq - (lastSeq + 1)) and 0xFF
+        val ahead = (seq - (lastSeq + 1)) and Blota.SEQ_MASK
         when {
             ahead == 0 -> {
                 release(seq)
                 drain()
             }
-            ahead < 128 -> if (!held.containsKey(seq)) held[seq] = t
+            ahead < Blota.SEQ_HALF -> if (!held.containsKey(seq)) held[seq] = t
         }
     }
     if (holdMs > 0) flush(Long.MAX_VALUE / 2)
@@ -356,12 +360,11 @@ internal class BigTest(
 
     private fun buildTest(st: Step): AdvertiseData {
         val b = ByteArray(st.payload) { 0x55 }
-        b[0] = CHANNEL
-        b[1] = seq.toByte()
-        b[2] = T_TEST.toByte()
-        b[3] = runId.toByte()
-        b[4] = stepIdx.toByte()
-        b[5] = BT_VERSION.toByte()
+        Blota.writeHeader(b, BT_CHANNEL, TYPE_TEST, 0, seq and Blota.SEQ_MASK, false)
+        b[3] = seq.toByte()
+        b[4] = runId.toByte()
+        b[5] = stepIdx.toByte()
+        b[6] = BT_VERSION.toByte()
         return AdvertiseData.Builder()
             .addManufacturerData(MFR_ID, b)
             .setIncludeDeviceName(false)
@@ -510,14 +513,13 @@ internal class BigTest(
 
     private fun buildChunk(i: Int): AdvertiseData {
         val data = chunksOut[i]
-        val b = ByteArray(6 + data.size)
-        b[0] = CHANNEL
-        b[1] = seq.toByte()
-        b[2] = T_REPORT.toByte()
-        b[3] = runId.toByte()
-        b[4] = i.toByte()
-        b[5] = chunksOut.size.toByte()
-        System.arraycopy(data, 0, b, 6, data.size)
+        val b = ByteArray(BT_HEADER + data.size)
+        Blota.writeHeader(b, BT_CHANNEL, TYPE_REPORT, 0, seq and Blota.SEQ_MASK, false)
+        b[3] = seq.toByte()
+        b[4] = runId.toByte()
+        b[5] = i.toByte()
+        b[6] = chunksOut.size.toByte()
+        System.arraycopy(data, 0, b, BT_HEADER, data.size)
         return AdvertiseData.Builder()
             .addManufacturerData(MFR_ID, b)
             .setIncludeDeviceName(false)
@@ -618,11 +620,7 @@ internal class BigTest(
         versionMismatch = false
         val filters = ArrayList<ScanFilter>()
         if (rxHw) {
-            filters.add(
-                ScanFilter.Builder()
-                    .setManufacturerData(MFR_ID, byteArrayOf(CHANNEL), byteArrayOf(0xFF.toByte()))
-                    .build()
-            )
+            filters.add(Blota.scanFilter(BT_CHANNEL, Blota.TYPE_EXPERIMENTAL_FIRST, 2))
         }
         val sb = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
         if (Build.VERSION.SDK_INT >= 23) {
@@ -642,10 +640,12 @@ internal class BigTest(
     private fun handle(r: ScanResult) {
         if (!running || kind != 2) return
         val d = r.scanRecord?.getManufacturerSpecificData(MFR_ID) ?: return
-        if (d.size < 6 || d[0] != CHANNEL) return
-        val type = d[2].toInt() and 0xFF
-        if (type != T_TEST && type != T_REPORT) return
-        val run = d[3].toInt() and 0xFF
+        if (d.size < BT_HEADER) return
+        val hdr = Blota.parse(d) ?: return
+        if (hdr.channel != BT_CHANNEL) return
+        val type = hdr.type
+        if (type != TYPE_TEST && type != TYPE_REPORT) return
+        val run = d[4].toInt() and 0xFF
         if (run != rxRun) {
             rxRun = run
             rx = newRx()
@@ -656,15 +656,15 @@ internal class BigTest(
             versionMismatch = false
             say("big test: new run $run detected")
         }
-        if (type == T_TEST) {
-            if ((d[5].toInt() and 0xFF) != BT_VERSION) {
+        if (type == TYPE_TEST) {
+            if ((d[6].toInt() and 0xFF) != BT_VERSION) {
                 versionMismatch = true
                 return
             }
-            val step = d[4].toInt() and 0xFF
+            val step = d[5].toInt() and 0xFF
             if (step >= BIG_STEPS.size) return
             val s = rx[step]
-            val seqv = d[1].toInt() and 0xFF
+            val seqv = d[3].toInt() and 0xFF
             s.cb++
             if (s.rssiN == 0) {
                 s.rssiMin = r.rssi
@@ -696,8 +696,8 @@ internal class BigTest(
             }
             s.prevNs = t
         } else {
-            val idx = d[4].toInt() and 0xFF
-            val cnt = d[5].toInt() and 0xFF
+            val idx = d[5].toInt() and 0xFF
+            val cnt = d[6].toInt() and 0xFF
             if (cnt == 0 || idx >= cnt) return
             if (chunkCount != cnt) {
                 chunkCount = cnt
@@ -705,7 +705,7 @@ internal class BigTest(
                 senderInfo = null
             }
             if (chunks[idx] == null) {
-                chunks[idx] = d.copyOfRange(6, d.size)
+                chunks[idx] = d.copyOfRange(BT_HEADER, d.size)
                 tryAssemble()
             }
         }

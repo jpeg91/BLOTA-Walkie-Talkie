@@ -431,6 +431,14 @@ class WalkieActivity : Activity() {
                     "Blue: you are transmitting. Red: someone on your channel is being received. " +
                         "Green: the channel is clear. Grey: you are not listening, so busy or clear " +
                         "is not known."),
+                Help("Who is talking",
+                    "Each time someone starts talking, their device picks a random number from " +
+                        "0 to 15 and sends it with every packet. The screen shows it as " +
+                        "\"talker N\". Your device follows one talker at a time, like a radio, " +
+                        "and ignores anyone else who talks at the same moment. The number is not " +
+                        "a name: it can be different every time the same person talks, and now " +
+                        "and then two people pick the same one. A future version may show names " +
+                        "instead."),
                 Help("The signal meter",
                     "Closer to zero is stronger: strong is -60 dBm or better, good is -75 or " +
                         "better, weak is -85 or better, and below that is very weak. It says " +
@@ -910,12 +918,20 @@ class WalkieActivity : Activity() {
 
     private fun refreshUi() {
         if (voxBox.isChecked && !WalkieCore.voxWanted) voxBox.isChecked = false // switched off from a notification
-        statusView.text = if (tx.isTalking()) "TRANSMITTING on channel $channel" else WalkieCore.rxState
+        statusView.text = if (tx.isTalking()) {
+            "TRANSMITTING on channel $channel as talker ${tx.tagSent}"
+        } else {
+            WalkieCore.rxState
+        }
         updateBusyAndSignal()
         updateTxButtons()
         statsView.text = "sent packets:     ${tx.packetsSent}\n" +
             "received packets: ${rx.received}\n" +
             "missed (est.):    ${rx.lostEstimate}\n" +
+            "talker heard:     ${if (rx.currentTalker >= 0) "${rx.currentTalker}" else "none"}" +
+            (if (rx.lastTalker >= 0) " (last ${rx.lastTalker})" else "") + "\n" +
+            "other talkers:    ${rx.otherTalkerPackets} packets ignored\n" +
+            "my talker tag:    ${if (WalkieCore.myTag >= 0) "${WalkieCore.myTag}" else "none yet"}\n" +
             "repeats dropped:  ${rx.repeats}\n" +
             "reordered (saved): ${rx.reordered}\n" +
             "too late (lost):  ${rx.tooLate}\n" +
@@ -1061,8 +1077,13 @@ class WalkieActivity : Activity() {
         val busy: String
         val color: Int
         when {
-            tx.isTalking() -> { busy = "TRANSMITTING"; color = Color.rgb(30, 90, 200) }
-            rx.isReceiving -> { busy = "CHANNEL BUSY: someone is talking"; color = Color.rgb(200, 40, 40) }
+            tx.isTalking() -> { busy = "TRANSMITTING as talker ${tx.tagSent}"; color = Color.rgb(30, 90, 200) }
+            rx.isReceiving -> {
+                val other = rx.otherTalker
+                busy = "CHANNEL BUSY: talker ${rx.currentTalker} is talking" +
+                    (if (other >= 0) "\n(talker $other is also talking and is being ignored)" else "")
+                color = Color.rgb(200, 40, 40)
+            }
             !rx.isListening -> { busy = "not listening, so busy or clear is unknown"; color = Color.GRAY }
             else -> { busy = "channel clear"; color = Color.rgb(30, 140, 60) }
         }

@@ -159,11 +159,13 @@ internal class MicReader(
 }
 
 /**
- * Push-to-talk transmitter. A capture thread reads the microphone, encodes Codec 2 700C frames and
- * packs 7 of them per packet; each finished packet is handed to the main thread, which starts or
- * updates the advertisement. Audio capture is the clock: one packet leaves every 280 ms.
- * On release the last partial packet is padded with silence and sent with the end-of-transmission
- * flag, then kept on air briefly so receivers have a few chances to hear it.
+ * Push-to-talk transmitter. A capture thread reads the audio source, encodes Codec 2 frames in the
+ * chosen mode and packs as many as fit into each BLOTA packet (6, 4, 3 or 4 frames); each finished
+ * packet is handed to the main thread, which starts or updates the advertisement. Audio capture is
+ * the clock: one packet leaves every 240, 160, 120 or 80 ms, depending on the mode.
+ * On release the last partial packet is padded with silence and sent with the end flag, then kept
+ * on air briefly so receivers have a few chances to hear it. Every transmission carries a talker
+ * tag, chosen by the caller, so receivers can tell simultaneous talkers apart.
  */
 @SuppressLint("MissingPermission")
 internal class WalkieTx(
@@ -179,6 +181,15 @@ internal class WalkieTx(
     private var seq = 0
     private var stopToken = 0
     private var lastModeSent = 0 // for the log line when a transmission starts
+
+    /** The talker tag (0-15) for the next transmission, read once when it starts. */
+    @Volatile
+    var talkerTag = 0
+
+    /** The tag used by the current or latest transmission. */
+    @Volatile
+    var tagSent = 0
+        private set
 
     /** Index into WalkieProtocol.MODES, read once when a transmission starts. */
     @Volatile
@@ -225,7 +236,9 @@ internal class WalkieTx(
         running = true
         val mode = modeIndex.coerceIn(0, WalkieProtocol.MODES.size - 1)
         lastModeSent = mode
-        val t = Thread { captureLoop(channel, mode, src) }
+        val tag = talkerTag and 0x0F
+        tagSent = tag
+        val t = Thread { captureLoop(channel, mode, tag, src) }
         thread = t
         t.start()
         return true
@@ -238,7 +251,7 @@ internal class WalkieTx(
 
     // ------------------------------------------------------------ capture thread
 
-    private fun captureLoop(channel: Int, mode: Int, src: FrameSource) {
+    private fun captureLoop(channel: Int, mode: Int, tag: Int, src: FrameSource) {
         var codec: Codec2Codec? = null
         var eotSent = false
         try {
@@ -249,7 +262,7 @@ internal class WalkieTx(
                 handler.post { say("audio source unavailable (microphone busy or file empty)") }
                 return
             }
-            val perPacket = (WalkieProtocol.AUDIO_BYTES * 8) / c.bitsPerFrame
+            val perPacket = (Blota.PAYLOAD_BYTES * 8) / c.bitsPerFrame
             val buf = ShortArray(fs)
             val silence = ShortArray(fs)
             val frames = ArrayList<ByteArray>()
@@ -257,12 +270,12 @@ internal class WalkieTx(
                 if (!src.readFrame(buf)) break
                 frames.add(c.encode(buf, 0))
                 if (frames.size == perPacket) {
-                    emit(frames, c.bitsPerFrame, channel, mode, false)
+                    emit(frames, c.bitsPerFrame, channel, mode, tag, false)
                     frames.clear()
                 }
             }
             while (frames.size < perPacket) frames.add(c.encode(silence, 0))
-            emit(frames, c.bitsPerFrame, channel, mode, true)
+            emit(frames, c.bitsPerFrame, channel, mode, tag, true)
             eotSent = true
         } catch (e: Throwable) {
             handler.post { say("transmit error: ${e.javaClass.simpleName}: ${e.message}") }
@@ -274,11 +287,11 @@ internal class WalkieTx(
         }
     }
 
-    private fun emit(frames: List<ByteArray>, bitsPerFrame: Int, channel: Int, mode: Int, eot: Boolean) {
+    private fun emit(frames: List<ByteArray>, bitsPerFrame: Int, channel: Int, mode: Int, tag: Int, eot: Boolean) {
         val audio = BitPack.pack(frames, bitsPerFrame)
         val s = seq
-        seq = (seq + 1) and 0xFF
-        val packet = WalkieProtocol.build(channel, mode, eot, s, audio)
+        seq = (seq + 1) and Blota.SEQ_MASK
+        val packet = WalkieProtocol.build(channel, mode, eot, tag, s, audio)
         handler.post { deliver(packet, eot) }
     }
 
@@ -306,7 +319,7 @@ internal class WalkieTx(
                     n = 1
                 }
                 val taking = n > 1 && interleave
-                say("sending: ${WalkieProtocol.MODES[lastModeSent]}, $n set(s)" + if (taking) ", interleaved" else "")
+                say("sending: ${WalkieProtocol.MODES[lastModeSent]}, talker $tagSent, $n set(s)" + if (taking) ", interleaved" else "")
                 // sets are started a fraction of the 100 ms interval apart so their transmissions interleave
                 val nt: Tx = when {
                     n <= 1 -> one()

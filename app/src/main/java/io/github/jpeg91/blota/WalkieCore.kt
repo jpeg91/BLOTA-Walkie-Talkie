@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import java.util.Random
 
 /**
  * Process-wide home of the walkie-talkie receiver, transmitter and hands-free mode, so they can
@@ -234,6 +235,7 @@ internal object WalkieCore {
         WalkieTx(adapter, handler, { m -> say(m) }) {
             if (!tx.isTalking()) {
                 txMode = TX_NONE
+                if (ownTag >= 0) ownTagMs[ownTag] = SystemClock.elapsedRealtime() // do not reuse it straight away
                 rx.muted = false
                 if (voxWanted && voxMayRun()) startVox()
             }
@@ -268,6 +270,34 @@ internal object WalkieCore {
         return adapter.isEnabled
     }
 
+    // ---- talker tags: a random tag for each transmission, chosen to avoid ones recently heard or used
+
+    private val ownTagMs = LongArray(Blota.TAG_COUNT)
+    private var ownTag = -1
+    private val tagRandom = Random()
+    private const val TAG_AVOID_MS = 30_000L
+
+    /**
+     * A random talker tag for a new transmission. It avoids tags heard on the channel or used by this
+     * device in the last 30 seconds, so a new talker never looks like someone who has just finished.
+     */
+    private fun pickTalkerTag(): Int {
+        val now = SystemClock.elapsedRealtime()
+        fun lastUse(t: Int) = maxOf(rx.tagLastHeard(t), ownTagMs[t])
+        val free = (0 until Blota.TAG_COUNT).filter { lastUse(it) == 0L || now - lastUse(it) > TAG_AVOID_MS }
+        val tag = if (free.isNotEmpty()) {
+            free[tagRandom.nextInt(free.size)]
+        } else {
+            (0 until Blota.TAG_COUNT).minByOrNull { lastUse(it) } ?: 0 // all busy: the one unheard for longest
+        }
+        ownTagMs[tag] = now
+        ownTag = tag
+        return tag
+    }
+
+    /** The talker tag of this device's current or latest transmission, or -1 if it has not transmitted. */
+    val myTag: Int get() = ownTag
+
     /** Starts a transmission from the microphone (src == null) or a file; mode says which control owns it. */
     fun beginTx(mode: Int, src: FrameSource?, channel: Int): Boolean {
         if (!readyToTransmit()) {
@@ -280,6 +310,7 @@ internal object WalkieCore {
         }
         if (mode != TX_VOX && vox.isRunning) vox.stop() // the transmitter needs the microphone
         rx.muted = true
+        tx.talkerTag = pickTalkerTag()
         tx.modeIndex = qualityIndex
         tx.parallelSets = setsCount
         tx.interleave = setsInterleaved

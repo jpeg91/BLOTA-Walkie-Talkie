@@ -10,8 +10,9 @@ import android.os.Handler
  * overwrites a payload before it was ever sent. Unlike MultiTx, where every set carries the same
  * newest packet, a packet here is on the air on one set only, for N packet periods.
  *
- * The receiver drops repeats and anything older than the newest packet it has (WalkieRx), so a
- * payload that is still on the air after the next one was heard is simply ignored.
+ * The receiver drops repeats, puts packets that arrive out of order back in order within its reorder
+ * hold, and drops anything older than the packet it has played up to (WalkieRx), so a payload that
+ * is still on the air after the next one was heard is simply ignored.
  */
 internal class InterleaveTx(
     private val handler: Handler,
