@@ -1,6 +1,6 @@
 # Project status
 
-Developer notes for BLOTA Walkie-Talkie: what exists, what has been decided, what has been measured, and what is next. See `README.md` for the user-facing description and `docs/PROTOCOL.md` for the packet format.
+Developer notes for BLOTA Walkie-Talkie: what exists, what has been decided, what has been measured, and what is next. See `README.md` for the user-facing description, `docs/BLOTA.md` for the packet standard and `docs/WALKIE_TALKIE.md` for the voice format.
 
 Current version: **0.8** (early working version; behaviour and the protocol may still change).
 
@@ -13,9 +13,9 @@ An Android push-to-talk walkie-talkie that sends live compressed speech as conne
 - **BLOTA Walkie-Talkie** (`WalkieActivity`): the app.
 - **BLE Lab** (`MainActivity`): capability report, manual TX/RX, Big Test, Voice Lab. It is not a separate icon; it is a screen opened from the walkie-talkie with the **Open test bed (BLE Lab)** button (listening and talking pause while it is open and resume on return).
 
-**BLOTA** (BLuetooth On The Air) is the name of the packet protocol: sending data in BLE advertisements. Codec 2 speech is this app's use of it, not part of the protocol idea itself. The current layout is **BLOTA draft 1** and is not yet locked.
+**BLOTA** (BLuetooth On The Air) is the name of the packet protocol: sending data in BLE advertisements. Codec 2 speech is this app's use of it, not part of the protocol idea itself. BLOTA is meant as a general standard for any kind of data sent in the 27 bytes of a legacy advertisement; the walkie-talkie is its first application. The current layout is **BLOTA draft 2**, developed on the `standard` branch and not yet locked (draft 1, a 2-byte header made for voice only, is the version on `main` until draft 2 has been tested).
 
-The project began from an exploratory design that assumed BLE 5 extended advertising and optional encryption. The implementation differs: legacy advertising, no encryption, no sender ID.
+The project began from an exploratory design that assumed BLE 5 extended advertising and optional encryption. The implementation differs: legacy advertising, no encryption, and a short random talker tag instead of a sender ID.
 
 ---
 
@@ -34,11 +34,11 @@ The project began from an exploratory design that assumed BLE 5 extended adverti
 |---|---|
 | Compatibility | Maximum compatibility is the priority; old devices must work (tested down to Android 7). |
 | Transport | Legacy BLE advertising (31-byte PDU, 27 bytes of manufacturer data, ID `0xFFFF`). A "Modern" mode using extended advertising is **parked**: only one available device (an Android 10 device) supports extended advertising, so it cannot be tested end to end. |
-| Protocol | No sender ID, no FEC, no authentication or encryption (raw analogue-radio behaviour). |
+| Protocol | No sender ID, no FEC, no authentication or encryption (raw analogue-radio behaviour). A short random **talker tag** (0-15, new for every transmission, chosen to avoid tags heard or used in the last 30 s) lets a receiver follow one talker and ignore others. BLOTA is a general standard: voice is one application of it. |
 | Distribution | APK; app store policy is not a constraint. |
 | Root | Root-level options are **postponed**. |
-| Packet | **BLOTA draft 1:** 2-byte header (byte 0 = channel 0-31 in bits 7..3, audio mode in bits 2..1, end-of-transmission in bit 0; byte 1 = sequence number) plus 25 bytes of audio. The mode travels in every packet, so listeners follow the sender automatically. |
-| Codec modes | Codec 2 **700C** (7 frames = 280 ms per packet), **1200** (default; 4 frames = 160 ms), **1600** (3 frames = 120 ms), **2400** (4 x 20 ms frames = 80 ms, experimental). The sender picks the quality; better modes need more packets per second. |
+| Packet | **BLOTA draft 2:** 3-byte header (channel 5 bits, version 2, end flag 1, application type 6, talker tag 4, sequence 6) plus a 24-byte payload. Voice modes are application types 16-19, so listeners follow the sender's quality automatically. Type map: 0 reserved, 1 announce (reserved), 2-15 future standard, 16-31 audio, 32-47 registered apps, 48-62 experimental (Big Test), 63 escape. The hardware filter matches channel, version and a block of types. See `docs/BLOTA.md`. Decided: no "to" field in the header, no encryption in this version, no message layer in the walkie-talkie. |
+| Codec modes | Codec 2 **700C** (6 frames = 240 ms per packet; was 7 frames, 280 ms, in draft 1), **1200** (default; 4 frames = 160 ms), **1600** (3 frames = 120 ms), **2400** (4 x 20 ms frames = 80 ms, experimental). The sender picks the quality; better modes need more packets per second. |
 | Parallel sets | Selectable on the sender: 1 set, 2 or 3 sets each sending every packet ("redundant"), or 2 or 3 sets taking turns ("interleaved"). **Default: 2 interleaved** (with 1200 and a 100 ms reorder hold it lost 1.6% in the v5 Big Test). Defaults only apply on a fresh install; stored settings win. Needs Android 8+ and multi-advertisement; Android 7 falls back to 1 set. |
 | Receiver reorder hold | Off / 100 / 150 / 200 / 250 ms, default **100 ms**: a packet that arrives ahead of a missing one waits that long for it. |
 | Background running | One setting, **on by default** (a stored choice wins): a foreground service with a notification (Quit button) and a CPU wake lock held for as long as the service runs; the separate wake lock option is gone. **Quit** (button and notification action) stops everything, cancels the notifications, removes the task and ends the process. |
@@ -120,10 +120,10 @@ Test devices: **Sony I3113** (Android 16, arm64, LineageOS build) and **Sony G33
 ## 6. Next steps
 
 1. **Field results** for the features listed under "Not yet tested thoroughly", including a walk-away range test.
-2. **Big Test schedule v6:** add 280 ms rows (single set, 2 and 3 parallel, 2 and 3 interleaved) so 700C gets the same comparison, and repeat the 1200 and 1600 rows at greater distance and in the other direction. One small file, `BigTest.kt`.
+2. **Big Test schedule v7:** add 240 ms rows (single set, 2 and 3 parallel, 2 and 3 interleaved) so 700C gets the same comparison, and repeat the 1200 and 1600 rows at greater distance and in the other direction. One small file, `BigTest.kt`.
 3. **Confirm the defaults by ear at range** (1200, 2 interleaved, hold 100 ms) against 700C, using the A/B tool.
 4. **Quality ideas:** (a) pitch-repeat loss concealment (repeat the last pitch period with a fade over 100-200 ms as a third dropout-fill option; reuses `TimeStretch.kt`); (b) an optional noise gate before the codec (Codec 2 turns steady background noise into a warble; needs a short hang time; could reuse VOX's noise floor); (c) send-side compressor/auto level and a receive-side loudness leveller.
-5. **Protocol:** decide when to lock BLOTA draft 1, and whether to split it into a generic transport header plus an application payload (see `docs/PROTOCOL.md`).
+5. **Protocol:** field-test draft 2 against draft 1 (Big Test in both directions, listening at range), then lock the packet layer just before the first public release; later, the announce packet and the first non-voice application with its message layer (see `docs/BLOTA.md` section 9).
 6. **Idea backlog:** hardware PTT (volume keys, headset button, quick-settings tile or notification action); speaker/earpiece routing; several channels with a priority channel; JVM unit tests for protocol/reorder/sequence logic in CI; release signing with a stable key; a build stamp (commit hash and protocol version) on screen; a share button for the Big Test report; a one-packet short text/alert message type (needs a header change).
 7. **Modern mode (extended advertising), parked.** It needs a second device with extended advertising to test against. Plan if pursued: run Big Test with the Android 10 device as the sender (the sender report shows what it accepts: maximum packet size, 2M and Coded PHY); check any other device's capabilities line for `extAdv=true`; then add a separate, switchable mode (new packet type, up to 255 bytes, a better codec or Codec 2 3200) without touching the legacy path. Legacy remains the fallback for every device.
 8. **Longer term:** periodic advertising, other transports, root-level options.
@@ -147,15 +147,16 @@ Test devices: **Sony I3113** (Android 16, arm64, LineageOS build) and **Sony G33
 | `WalkieRx.kt` | Receiver: scanner with channel filter, de-dupe window, reorder hold, gap fill (max 3 packets), one decoder per mode, playback thread with fixed or auto start delay, optional smooth timing, replay of the last transmission, roger beep, 1.5 s watchdog. |
 | `Vox.kt` | Hands-free mode: `VoxController` (owns the mic, noise floor, trigger, pre-roll, hang time) and `VoxSource` (feeds the transmitter). |
 | `TimeStretch.kt` | Pitch-period add/remove with cross-fade (used by smooth timing). |
-| `WalkieProtocol.kt` | Packet format constants and helpers; mode names and labels. |
+| `Blota.kt` | The BLOTA packet layer: header build and parse, type registry constants, hardware scan filter helper. |
+| `WalkieProtocol.kt` | The walkie-talkie's voice format: mode names and labels, voice types 16-19, voice packet build, voice scan filter. |
 | `InterleaveTx.kt` | Sets that take turns carrying packets; the final packet goes on all sets. |
 | `AudioImport.kt` | Decodes any Android-supported audio file to 8 kHz mono (box-filter downsampler, or with the improve option a windowed-sinc `SincSink` plus `polish`: high-pass, level match, soft limiter); `PcmFileSource` feeds it to the transmitter in real time. |
 | `MainActivity.kt` | BLE Lab: capability report, manual TX/RX (`Tx`, `SetTx`, `RestartTx`, `MultiTx`), Big Test and Voice Lab controls. |
-| `BigTest.kt` | Automatic test schedule (version 5, 30 steps of 10 s), `MultiTx`, sender report carousel, reorder-hold replay in the receiver report. |
+| `BigTest.kt` | Automatic test schedule (version 6, 30 steps of 10 s; packets carry a BLOTA header with experimental types 48 and 49 plus the test's own 8-bit sequence number), `MultiTx`, sender report carousel, reorder-hold replay in the receiver report. |
 | `VoiceLab.kt` | Two-slot A/B recorder using `MicReader`, codec, simulated loss (same dropped packets for A and B), playback. |
 | `Codecs.kt` | `SpeechCodec`, `BitPack`, test mu-law codec, `Codec2Native`, `Codec2Codec`. |
 
-Internal constants: `MFR_ID = 0xFFFF`; Big Test `BT_VERSION = 5`; packet layout BLOTA draft 1 (both devices must run a build with the same header layout).
+Internal constants: `MFR_ID = 0xFFFF`; Big Test `BT_VERSION = 6`; packet layout BLOTA draft 2 (both devices must run a build with the same header layout).
 
 ---
 
