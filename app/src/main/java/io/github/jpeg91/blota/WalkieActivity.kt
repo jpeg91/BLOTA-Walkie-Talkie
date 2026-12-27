@@ -602,6 +602,10 @@ class WalkieActivity : Activity() {
                     "Missed: packets that never arrived. Repeats dropped: duplicate copies that " +
                         "were ignored. Reordered: packets that arrived out of order but were put " +
                         "right. Too late: packets that arrived after their moment had passed. " +
+                        "Talker heard: the random number of whoever is being received now, and of " +
+                        "the last talker. Other talkers: packets ignored because someone else was " +
+                        "already being followed. My talker tag: the number your device picked for " +
+                        "its latest transmission. " +
                         "Engine: the process number and how many playback threads are running " +
                         "(1 while listening, otherwise 0); please report it if it ever shows 2.")
             ),
