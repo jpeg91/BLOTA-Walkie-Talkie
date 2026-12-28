@@ -88,7 +88,7 @@ class AboutActivity : Activity() {
 
         root.addView(card("Why?") {
             p("Bluetooth was never designed for this.")
-            p("The only part of Bluetooth that can send to many devices at once, without " +
+            p("The only part of Bluetooth that can send 'On The Air' to many devices at once, without " +
                 "pairing, is BT advertising. These are the tiny \"I am here\" " +
                 "announcements that earbuds, fitness trackers and other devices send out all " +
                 "day. Each announcement can carry only 27 bytes of our own data. That is less " +
